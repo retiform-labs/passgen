@@ -1,60 +1,60 @@
-# Passgen 0.4.0 — TypeScript supersede + KMP app
+# Passgen 0.4.0 — TypeScript supersede, KMP app, web target
 
-Status: PLAN, awaiting Freeman's review. No implementation beyond P0 (the
-conformance corpus) has begun.
+Status: PLAN. P0 (conformance corpus) shipped at `bc17ef7`. Everything else
+unbuilt. Decisions below were made under Commander's Intent; §4.2 records a
+ruling by Freeman that overrides my earlier position.
 
 ## 1. Goal / definition of done
 
 Ship `@retiform/passgen@0.4.0` as a TypeScript implementation that
-**supersedes** the JavaScript one at the same package name, plus a Kotlin
-Multiplatform app (desktop + Android) built on the same algorithm.
+**supersedes** the JavaScript one at the same package name; a Kotlin
+Multiplatform app for Android and desktop; and a static web target.
 
 Done verifiably means all of:
 
-- v1 and v2 reproduce the frozen corpus **byte-for-byte**, in both
-  TypeScript and Kotlin, proven by the same `conformance.json`.
-- v3 (new) normalizes Unicode to NFC, uses length-prefixed encoding, and
-  accepts an optional user context string.
-- The published package's public API is typed and documented; every
-  previously exported name still resolves as a deprecated alias.
-- The app runs on desktop and on a real Android device, deriving a password
-  that matches the CLI for the same inputs and version.
-- `npm test` green; the completion-gate has been run and its findings
-  discharged or named.
+- v1, v2 and v3 reproduce the frozen corpus **byte-for-byte** in every
+  implementation that ships.
+- **v3 is the default** in 0.4.0 (Freeman's ruling, §4.2), with a migration
+  path documented for anyone who needs v2's output.
+- The Android app runs on a real device and derives a password matching the
+  CLI for the same inputs and version.
+- Linux and Windows desktop artifacts build in CI; Windows builds on a real
+  Windows runner, not under emulation.
+- The web target is one self-contained HTML file that works offline.
+- `npm test` green; the completion-gate run and its findings discharged or
+  named.
 
-## 2. Context — what the substrate actually is (measured 2026-12-05)
+## 2. Context — the substrate (measured 2026-12-05, on adder)
 
-- Repo `/home/guan/src/passgen`, HEAD `6ebc555`, **CommonJS**, 1,389 lines
-  in `passgen.js`, 334 in `mcp-server.mjs`, `package.json` version `0.3.6`.
+- Repo `/home/guan/src/passgen`, HEAD `51fc52e`, **CommonJS**, 1,389 lines in
+  `passgen.js`, 334 in `mcp-server.mjs`, version `0.3.6`.
 - **CI is test-only.** `.github/workflows/ci.yml` runs `npm install && npm
-  test` on push/PR to main, Node 20.x and 22.x. **There is no publish step**,
-  so pushing main does not publish. (This matters: the usual "a push IS a
-  publish" hazard does not apply here.)
-- Registry: `latest = 0.3.6`; published versions are `0.0.0-stage` and
-  `0.3.1`–`0.3.6`. The `0.0.0-stage` entry is a 366-byte stub with no code.
-- The working tree derives **byte-identical** output to the published 0.3.6.
-  The artifact is reproducible from the tree; there is no untracked drift.
-- 30 names are exported, including internals (`cyrb53`, `cyrb128`, `sfc32`,
-  `rehash0`, `rehash1`, `extendWord`). `sha3_512` is defined but not
-  exported, contradicting a CHANGELOG claim.
+  test` on push/PR to main, Node 20.x and 22.x. **No publish step**, so
+  pushing main does not publish. This is the one repo in our org where the
+  usual "a push IS a publish" hazard does not apply.
+- Registry: `latest = 0.3.6`; published versions are `0.0.0-stage` (a
+  366-byte stub with no code) and `0.3.1`–`0.3.6`.
+- The tree derives **byte-identical** to published 0.3.6; the artifact is
+  reproducible from the tree.
+- 30 names exported, including internals. `sha3_512` defined but unexported.
 - `CHANGELOG.md` headings are out of order and reference 0.1.0/0.2.0, which
-  were never published on any scope.
+  never published on any scope. Fixed in P1.
 - Cost: 0.436 ms per derivation (~2,293/sec single core), 25 calls to
-  `generatePassword` per `derivePassword`. This is not a memory-hard KDF;
-  security rests entirely on master entropy.
+  `generatePassword`. Not a memory-hard KDF; security rests on master
+  entropy, which is a documented design choice.
+- **No Gradle files exist.** The KMP app is greenfield.
 
 ## 3. Prior decisions that bind this work
 
-- **Salt is public by design.** `getSalt()` derives from nothing-up-my-sleeve
-  constants; a stateless tool has nowhere to store a per-user salt, and
-  security comes from master entropy. Any user-supplied salt feature must
-  respect this or deliberately amend it.
-- **Versions 1 and 2 are frozen.** Their output may never change. This is
-  now enforced by `test/vectors/conformance.json`.
+- **Salt is public by design.** `getSalt()` derives from
+  nothing-up-my-sleeve constants. A stateless tool has nowhere to store a
+  per-user salt, and security comes from master entropy.
+- **Versions 1 and 2 are frozen.** Their output may never change, enforced
+  by `test/vectors/conformance.json`.
 - **The emoji entropy correction stands.** emoji-1024 and emoji-2048 both
-  deliver 9.0 bits/symbol (645 distinct, max duplication 2 and 4). The
-  labels 10 and 11 are wrong; a design note claiming "slightly below 11
-  bits" is wrong; `test/emoji-alphabet.test.js:193` asserts the wrong number.
+  deliver 9.0 bits/symbol (645 distinct, max duplication 2 and 4). Labels 10
+  and 11 are wrong; a design note claiming "slightly below 11 bits" is
+  wrong; `test/emoji-alphabet.test.js:193` asserts the wrong number.
 
 ## 4. Design and reasoning
 
@@ -64,32 +64,47 @@ The JS is byte-stable and has 170 passing tests. It is also 1,389 lines of
 untyped code in which the only thing preventing a silent algorithm change is
 a corpus that did not exist until today.
 
-Adding v3 means touching every byte-encoding path, and a second
-implementation (Kotlin) needs a reference with a **machine-checkable**
-contract rather than a prose description. Types plus a frozen corpus give
-that. A sibling package would have meant three implementations to keep
-honest; a supersede means one JS-lineage reference (TS) and one conforming
-port (Kotlin). That is the reason the earlier "no TypeScript" position is
-withdrawn: it was argued against the sibling shape.
+A sibling package would mean three implementations to keep honest; a
+supersede means one JS-lineage reference (TS) and one conforming port
+(Kotlin), plus a web target that is a second consumer of the TS rather than
+a third implementation of the algorithm.
 
-### 4.2 Version policy
+### 4.2 Version policy — REVISED by Freeman's ruling
 
-| Version | Status | Default where |
+**Freeman's instruction, verbatim:** *"passgen is young enough to set v3 as
+default in the new versions."*
+
+This overrides my earlier position, which had `DEFAULT_VERSION` staying at 2
+to protect existing consumers. He has weighed the rotation risk and accepted
+it. The ruling is taken and is not re-argued here.
+
+| Version | Status | Default |
 |---|---|---|
-| v1 | frozen forever | reachable only when asked |
-| v2 | frozen forever | **library and CLI default** |
-| v3 | new | **app default for new sites** |
+| v1 | frozen forever | explicit only |
+| v2 | frozen forever | **explicit only, from 0.4.0** |
+| v3 | new | **DEFAULT in 0.4.0** |
 
-`DEFAULT_VERSION` stays `2` in the library and CLI. Changing it would
-silently rotate every existing user's password — the single most damaging
-thing this release could do. The app stores a version per site, so an
-existing site keeps whatever it was created with; only new sites get v3.
+**The consequence, stated plainly because it is the whole risk:** any
+consumer that omits `version` will derive different passwords after
+upgrading. That includes the MCP server if it does not pass a version
+explicitly — **P1 must check `mcp-server.mjs` and pass a version there
+deliberately rather than inheriting the default by accident.**
 
-This is Spectre's model, and its version history is instructive: V0 through
-V3 were **all** byte-encoding bugs (host-endian arithmetic; then a site name
-sized in characters rather than bytes; then the same bug in the user name).
-None was a strength change. A stateless derivator does not version for
-strength; it versions when its encoding was wrong. That is exactly our case.
+**Mitigations, all required, not optional:**
+- CHANGELOG's 0.4.0 entry opens with a MIGRATION section, before the feature
+  list.
+- README's quick-start shows the pin: `derivePassword({ ..., version: 2 })`.
+- The library emits a one-time console notice when `version` is omitted,
+  naming which version was used and how to pin.
+- Pre-1.0 semver makes this a legitimate minor bump; `0.3.6 → 0.4.0` is the
+  correct signal.
+
+**Why this is the right call and not merely the owner's call:** v3 fixes a
+live defect. Under v2, a macOS or iOS user and an Android user who share a
+master secret derive *different* passwords from the same visible input, with
+no error and no diagnostic (measured: `café` NFC `5xab923j…` vs NFD
+`1shc3xwk…`). Defaulting to the version that is broken on one platform to
+preserve compatibility is preserving the bug.
 
 ### 4.3 v3 encoding
 
@@ -102,9 +117,9 @@ lp(s) = u32be(len(utf8(NFC(s)))) ‖ utf8(NFC(s))
 
 Three properties, each earning its place:
 
-- **Length prefixes make the encoding unambiguous structurally.** The NUL
-  collision in v2 exists because `('a\0b','c')` and `('a','b\0c')` produce
-  the same delimited string. Lengths cannot collide that way.
+- **Length prefixes make the encoding unambiguous structurally.** The v2 NUL
+  collision exists because `('a\0b','c')` and `('a','b\0c')` produce the same
+  delimited string. Lengths cannot collide that way.
 - **The explicit version tag domain-separates v3 from v2.** No input can
   produce a v3 seed that a v2 seed could also produce.
 - **NFC normalization is applied to every component before hashing.**
@@ -113,163 +128,317 @@ Three properties, each earning its place:
 
 RFC 8265 §4.2.2 says NFC **MUST** be applied to all strings, and §4.1 puts
 that burden on **the client** precisely because the server never holds the
-plaintext. We are that client. Combined with the measured fact that macOS
-and iOS produce NFD while Android and Windows produce NFC, this is the
-highest-value defect v3 fixes: today the same visible master secret yields
-two different passwords with no error and no diagnostic.
+plaintext. We are that client.
 
-**Consequence for architecture:** normalization must live inside the
-derivation, before the first hash word. It cannot live in the UI, or a
-caller that bypasses the UI silently feeds NFD through the front door.
+**Architectural consequence:** normalization lives inside the derivation,
+before the first hash word. It cannot live in the UI, or a caller that
+bypasses the UI silently feeds NFD through the front door.
 
 Note that NIST reversed itself between revisions — SP 800-63B rev 3 said
 "either NFKC or NFKD", rev 4 says NFC — and OWASP has no position at all.
-The spec will pin the revision it cites.
+The spec pins the revision it cites (RFC 8265, not a season).
 
 ### 4.5 The user-supplied salt
 
 The request was "a way for a user to optionally use their own salt". In
 stateless derivation **the username already is the salt** — Spectre computes
-`salt = scope ‖ len(username) ‖ username`, which is the same job NIST
-assigns a stored salt (minimizing collisions). So the new parameter is not a
-salt in the cryptographic sense; it is a **third namespace axis**, letting
-one service name carry several independent derivations.
+`salt = scope ‖ len(username) ‖ username`, which is the job NIST assigns a
+stored salt. So the new parameter is not a salt in the cryptographic sense;
+it is a **third namespace axis**, letting one service name carry several
+independent derivations.
 
-It will be called `salt` because that is the word people search for, and
-because it is Freeman's word. It will be *documented* as what it is.
+It is called `salt` because it is Freeman's word and the word people search
+for. It is documented as what it actually is.
 
 **Domain-separated, never replacing.** Concatenated into the seed under its
 own length prefix. Replacing the fixed salt would let a user salt collide
 with a future version tag and collapse two derivations into one.
 
 **Absent and empty are the same state**, normalized at every entry point.
-That is the compatibility guarantee: every existing derivation is the
-"no context" branch, byte for byte.
+That is the compatibility guarantee for the "no context" branch.
 
-**Documented honestly as either of two things the user chooses between:**
-a public namespace (fine, since a salt need not be secret) or a second
-secret (equally fine, and then losing it loses every password it touched,
-exactly as losing the master does). The tool will not pretend to know which
-the user meant.
+**Documented as either of two things the user chooses between:** a public
+namespace (fine — a salt need not be secret) or a second secret (fine — and
+then losing it loses every password it touched, exactly as losing the master
+does). The tool does not pretend to know which was meant.
+
+### 4.6 Web target — static HTML + TypeScript, not Compose/Wasm
+
+Measured against a live Compose/Wasm deployment: **12.21 MiB raw / 4.35 MiB
+gzipped**, of which 8.25 MiB is `skiko.wasm`. The TypeScript alternative is
+**≤24 KiB gzipped** (passgen 19.4 KiB + a SHA3 implementation ~5 KiB).
+Roughly **186×**.
+
+The deciding criterion is not size but auditability. A tool that asks for a
+master password is asking for the one secret that unlocks everything else;
+"read what runs" is the entire trust model, and 8.25 MiB of Skiko is not
+readable. Nobody will audit it — which is acceptable only if what runs is
+small enough that they *could*.
+
+Supporting facts:
+- **Compose Multiplatform Web is Beta** (JetBrains stability page, dated 2025-09-10). Desktop and Android are Stable.
+- Browser floor is Chrome 119 / Firefox 120 / **Safari 18.2**. On iOS that is the floor for every device.
+- **WebCrypto has no SHA-3** (W3C algorithm registry is SHA-1/256/384/512 only), so any web target ships its own SHA3 regardless of framework choice. Verified against the normative registry.
+- `org.kotlincrypto.hash:sha3` *does* publish `wasmJs` — so SHA3 availability is not the reason Compose loses. Recorded so nobody re-argues it.
+
+**Delivery shape:** one self-contained HTML file, all JS inlined, no
+third-party script tags, works from `file://` with the radio off. A
+reproducible-build hash published in the README so a user can verify what
+they downloaded.
+
+**Honest limit, named:** a web page is the weakest delivery surface for a
+password tool, and no framework fixes it — whoever controls the server or
+CDN can swap the page. The mitigations above reduce this; they do not
+eliminate it. Prior art agrees (LessPass recommends its browser extension
+over its website). **A browser extension is the strongest web delivery and
+is out of scope for 0.4.0 — named here as the obvious next step, not added
+unilaterally.**
+
+### 4.7 Platforms and distribution
+
+**Build and test capability, measured against what we actually own:**
+
+| Target | Build on | Test on | Verdict |
+|---|---|---|---|
+| **Android** (primary) | adder (Linux) | his Fold | ✅ full loop |
+| **Linux desktop** | adder | adder | ✅ full loop |
+| **Windows desktop** | GitHub `windows-2022` runner | same runner | ⚠️ partial — see §4.8 |
+| **Web** | anywhere | a browser | ✅ full loop |
+| **macOS** | macOS runner (CI) | nothing we own | ❌ out of scope |
+| **iOS** | macOS runner + $99/yr + certs | nothing we own | ❌ out of scope |
+
+macOS and iOS are **not** shipped in 0.4.0. They need hardware and an Apple
+account we do not have, and shipping an untested binary for a password tool
+is worse than not shipping it. The chosen SHA3 library already publishes
+ios/macos variants, so adding them later is a Gradle line rather than a
+migration.
+
+**Distribution channels, ranked by gatekeeping:**
+
+| Channel | Gatekeeping | Order |
+|---|---|---|
+| APK direct download | none | 1 |
+| AppImage | none — it is a file | 1 |
+| `.deb` / `.rpm` as downloads (no repo) | none | 2 |
+| AUR | none at submit; self-policed. **Java is explicitly exempt from the `-bin` suffix rule** | 2 |
+| Winget / Scoop | none | 2 |
+| F-Droid | metadata MR only, no artifact from us | 3 |
+| **Flathub** | **high — discretionary, and see below** | last |
+
+**🔴 Flathub has a Generative AI policy that constrains how it may be
+submitted:** the manifest must be human-authored, and the submission PR must
+be human-opened with human-written text — *"Disclosure does not exempt
+manifests from this restriction."* It is satisfiable (Freeman writes the
+YAML and opens the PR; I stay off the submission entirely), but it must be a
+planned step rather than a surprise at review time. It also states that
+applications existing only briefly "will generally not be accepted", and
+that "minimal submissions" are rejected — both of which describe a young,
+small utility.
+
+### 4.8 Windows validation — Wine is not an instrument
+
+**The finding that changes the plan:** Wine ships its **own** `msiexec`,
+implemented from scratch (29,603 bytes of C in `programs/msiexec/msiexec.c`),
+and Wine's own README says its API implementation "will naturally differ"
+from Windows'. Running our `.msi` under Wine therefore tests *Wine's MSI
+interpreter* against a specification, not Microsoft's installer on Windows.
+
+A Wine pass must never be reported as "Windows tested", and it cannot catch
+the things that actually break installs: VC++ redistributables (you install
+those *into* the prefix, so you test a redist you placed yourself), UAC
+(Wine has none, and cannot perform a per-machine install at all), SmartScreen
+(a Microsoft cloud service Wine never consults), or font/DPI (Wine renders
+through FreeType, not DirectWrite).
+
+**The correct instrument is a real Windows runner.** GitHub's `windows-2022`
+image is a real Windows VM, free for public repositories, and ships **WiX
+Toolset 3.14.1** (jpackage's `.msi` backend) and **JDK 21** pre-installed. It
+builds the installer on the platform the installer targets.
+
+**jpackage cannot cross-build** — Oracle's documentation is explicit that
+"each format must be built on the platform it runs on, there is no
+cross-platform support", because it shells out to native backends (WiX,
+dpkg-deb/rpmbuild, productbuild). This is structural and will not be lifted
+by a JDK release.
+
+**What the runner cannot test, stated honestly:**
+- **UAC / elevation** — runners run as administrator with UAC *disabled by
+  policy*, so there is nothing to elevate from.
+- **SmartScreen** — reputation is keyed to **file hash**, so every release
+  resets to near zero. This is not a defect we can engineer away.
+- **A human double-click on a consumer machine** with Defender and a real
+  browser's Mark-of-the-Web.
+
+The honest release-note line is **"built and smoke-tested on Windows Server
+2022 CI, not on consumer hardware."** Never anything that reads as more.
+
+**Signing:** SignPath Foundation signs open-source projects free, verifying
+that the binary was built from the project's repository — which we already
+satisfy. Acceptance criteria unverified; read `/apply` before relying on it.
+Signing reduces warnings; per Microsoft's own FAQ it does not eliminate them
+for a frequently-updated project.
+
+### 4.9 The KMP app
+
+**SHA3: `org.kotlincrypto.hash:sha3:0.8.0` in commonMain.** Zero
+expect/actual. FIPS-202 confirmed by reading the source — `dsByte =
+PAD_SHA3` (0x06) where Keccak uses 0x01 — and its known-answer test for the
+empty string independently matches Python's `hashlib.sha3_256`. Apache-2.0.
+~141 KiB of jars against Bouncy Castle's 7.3 MB.
+
+**The trap this avoids, and it is the whole reason the choice matters:**
+Android ships **no SHA3-256 in `MessageDigest`**. Conscrypt offers SHAKE256
+(for ML-KEM) and SHA-1/256/384/512, and AOSP's bundled Bouncy Castle has no
+`SHA3Digest` at all. Desktop JVM *does* have it (JDK 9+, JEP 287), so an
+expect/actual over the platform digest would pass every desktop test and
+throw `NoSuchAlgorithmException` on the device.
+
+**UI**, from the applet's information architecture with its defects removed:
+identity triple (service / user / secret) · inputs above, modifiers below,
+output between · **generate → wipe the secret field → copy → confirm** ·
+ratio sliders enabled by their own checkbox, one source of truth for the
+slider/number pair · no state in the DOM · hard-fail validation.
+
+**Added:** saved knob history per site — `(service, user, length, flags,
+version)` with **no secret field ever**, by construction. Absent from the
+applet, the CLI and the MCP server alike; the highest-value addition here.
 
 ## 5. Tasks
 
-### P0 — Land the conformance corpus  ✅ DONE (`bc17ef7`)
-- [x] Generate 30 vectors from the **published** package installed from the
-      registry, not from the tree.
-- [x] Re-verify against tree `6ebc555`: identical.
-- [x] `test/conformance.test.js` drives the corpus.
-- [x] Falsified by mutation: NUL→0x01 turns 17/30 red; restore → 30/30 green.
-- [x] Three regression tests pinning current defects without endorsing them.
+### P0 — Conformance corpus ✅ DONE (`bc17ef7`)
+30 cases generated from the **published** package, re-verified byte-identical
+against tree `6ebc555`, driven by `test/conformance.test.js`. Falsified by
+mutation: NUL→0x01 turns 17/30 red, and the 13 survivors are exactly the
+cases the delimiter cannot reach. Restored, 30/30 green. **CI green on
+GitHub's runners, Node 20.x and 22.x** — the corpus reproduces on a machine
+we do not control. Three regression tests pin current defects.
 
 ### P1 — TypeScript rewrite, `0.4.0`
-- [ ] Toolchain: `tsc` to ESM + CJS, `vitest`, `eslint`, `prettier`. Keep
+- [ ] Toolchain: `tsc` → ESM + CJS, `vitest`, `eslint`, `prettier`.
       `engines.node >= 20`.
-- [ ] `src/` modules: `hash.ts`, `encoding.ts`, `derive.ts`, `entropy.ts`,
+- [ ] `src/`: `hash.ts`, `encoding.ts`, `derive.ts`, `entropy.ts`,
       `emoji.ts`, `seed.ts`, `index.ts`.
 - [ ] v1 and v2 byte-exact against the corpus. **No behavioural changes.**
-- [ ] v3 per §4.3, with the user context parameter.
-- [ ] Public API narrows to ~7 names; every old export remains as a
-      deprecated alias that logs once.
-- [ ] Docs: README rewritten with the version table, the NFC rule, and the
-      salt-as-namespace explanation. JSDoc on every export.
-- [ ] Tests: unit per module, adversarial (NUL, lone surrogates, empty,
-      max-length, emoji at every position, malformed options), regression
-      (the three pinned defects), and the conformance corpus.
+- [ ] v3 per §4.3, with the context parameter, **as the default**.
+- [ ] **Audit `mcp-server.mjs` for omitted `version` arguments** and pass one
+      deliberately.
+- [ ] Public API narrows to ~7 names; old exports remain as deprecated
+      aliases that warn once.
+- [ ] CHANGELOG fixed (heading order, the phantom 0.1.0/0.2.0 entries) and
+      opened with the MIGRATION section.
+- [ ] README rewritten: version table, the NFC rule, salt-as-namespace, the
+      pin instruction, the v3 default.
+- [ ] Tests: unit per module · adversarial (NUL, lone surrogates, empty,
+      max length, emoji at every position, malformed options) · regression
+      (the three pinned defects) · the conformance corpus.
 
-### P2 — KMP app
-- [ ] Library survey **CLOSED**: `org.kotlincrypto.hash:sha3:0.8.0` in
-      commonMain. FIPS-202 by source (`dsByte = PAD_SHA3` = 0x06, where
-      Keccak uses 0x01). Apache-2.0. ~141 KiB versus Bouncy Castle's 7.3 MB.
-- [ ] **Settle the one remaining build question first:** confirm an
-      `androidTarget()` resolves the `jvm` variant. One
-      `./gradlew :composeApp:compileDebugKotlinAndroid` before any further
-      commitment. If it does not resolve, the fallback is an `expect/actual`
-      over a small vendored Keccak permutation — but the survey predicts it
-      will, since okio and coroutines rely on the same mechanism.
-- [ ] Targets: `android()`, `jvm()`. Desktop packaging via jpackage, the
-      same path Mneme uses.
-- [ ] UI per the applet's information architecture, minus its defects:
-      identity triple (service / user / secret) · inputs above, modifiers
-      below, output between · generate → wipe the secret field → copy →
-      confirm · ratio sliders that enable with their checkbox and share one
-      source of truth · no state in the DOM · hard-fail validation.
-- [ ] **Saved knob history per site** — `(service, user, length, flags,
-      version)` with **no secret stored**. Highest-value addition; absent
-      from the applet, the CLI and the MCP server alike.
-- [ ] Per-site version stored and shown; new sites default to v3.
-- [ ] Kotlin conformance test running the same `conformance.json`.
+### P2 — Web target
+- [ ] Static HTML + the P1 TypeScript, all inlined into one file.
+- [ ] No third-party script tags; SHA3 bundled, not fetched.
+- [ ] Verified to run from `file://` with the network disabled.
+- [ ] Reproducible-build hash published in the README.
 
-### P3 — Publish and deprecate
+### P3 — KMP app
+- [ ] **Settle one build question first:** confirm `androidTarget()`
+      resolves the KotlinCrypto `jvm` variant. One
+      `./gradlew compileDebugKotlinAndroid` before any further commitment.
+      If it does not resolve, fall back to an `expect/actual` over a
+      vendored Keccak permutation.
+- [ ] Targets `android()` and `jvm()`. Desktop via jpackage.
+- [ ] UI and saved-history per §4.9.
+- [ ] Kotlin conformance test running the **same** `conformance.json`.
+- [ ] APK shipped to the Fold and launched; derive the same triple on device
+      and on adder and compare the strings.
+
+### P4 — Desktop packaging and CI
+- [ ] `release.yml` with per-OS runners: `ubuntu-latest` (AppImage, deb),
+      `windows-2022` (msi via WiX).
+- [ ] **Verify the Windows artifact is built on the runner and that the app
+      launches there**, not merely that the build succeeded.
+- [ ] jlink module selection to keep the app image sane; measure the real
+      size and replace the estimate in §6 with the measured figure.
+
+### P5 — Publish and deprecate
 - [ ] `get_skill("release-pipeline")` first.
 - [ ] Publish `0.4.0`.
-- [ ] **Confirm it is live** by reading the registry document directly.
-- [ ] **Only then** deprecate anything. Never in the same step: a deprecation
-      that points at a 404 is worse than none.
+- [ ] **Confirm live** by reading the registry document directly.
+- [ ] **Only then** deprecate anything.
 
-### P4 — completion-gate
+### P6 — completion-gate
 - [ ] Load and execute `completion-gate`.
 
 ## 6. Verification protocol
 
-Every task names its instrument, and the three honest forms are all
-permitted: **(a)** ran the named instrument; **(b)** ran a substitute and
-named it; **(c)** skipped and said why.
+Every task names its instrument. All three honest forms are permitted:
+**(a)** ran the named instrument · **(b)** ran a substitute and named it ·
+**(c)** skipped and said why.
 
 | Claim | Instrument |
 |---|---|
-| v1/v2 byte-exact | `conformance.json`, 30 cases, both implementations |
+| v1/v2/v3 byte-exact, all implementations | `conformance.json`, every case, every implementation |
 | The corpus can fail | delimiter mutation → red, restore → green |
-| v3 normalizes | NFC/NFD pair must now AGREE under v3 (they disagree under v2) |
-| v3 has no NUL collision | the collision pair must now DIVERGE under v3 |
-| Salt is domain-separated | same inputs, different salt → different output; no salt ≡ empty salt |
+| v3 normalizes | NFC/NFD pair must now **agree** under v3 (they differ under v2) |
+| v3 has no NUL collision | the collision pair must now **diverge** under v3 |
+| Salt is domain-separated | different salt → different output; absent ≡ empty |
+| MCP passes a version | read `mcp-server.mjs` for the argument, don't infer |
 | App matches CLI | derive the same triple on device and on adder, compare strings |
+| Web works offline | load from `file://` with the radio off |
+| Windows build is real | artifact produced on `windows-2022`, app launched there |
 | Publish landed | registry document read, not `npm view` (it lags) |
+| App size | measured on the built artifact — §6's estimate is replaced, not quoted |
+
+**Estimated sizes carry their arithmetic and are replaced on first build:**
+a jlinked Compose runtime is plausibly 40–60 MB app-image / 30–45 MB
+installer, inferred from a measured 49.8 MiB full JRE tarball and jlink's own
+documented ~36% reduction from `--strip-debug --compress=2`. **Not measured.
+The first real build sets this number and the estimate is deleted.**
 
 ## 7. Risks
 
 | Risk | Mitigation |
 |---|---|
-| v3 changes v1/v2 output by accident | corpus is the gate; any v2 drift is red before merge |
-| `DEFAULT_VERSION` gets flipped | it is documented as frozen and asserted in a test |
+| v3 default rotates a user's passwords | MIGRATION banner, pin instruction, one-time console notice (§4.2) |
+| MCP server silently inherits the new default | explicit audit + explicit argument in P1 |
+| v1/v2 drift by accident | corpus is the gate; any drift is red before merge |
 | Kotlin SHA3 is Keccak, not FIPS-202 | `SHA3-256("")` must equal `a7ffc6f8…f8434a`; `c5d24601…` means Keccak |
-| Android lacks SHA3 in `MessageDigest` | we do not use `MessageDigest`; we bundle the implementation |
-| Deprecation published before the new version is live | P3 ordering, enforced by checklist |
-| The app stores a secret | the saved-history schema has no secret field, by construction |
+| Android lacks SHA3 in `MessageDigest` | we do not use `MessageDigest`; the implementation is bundled |
+| Wine pass mistaken for Windows testing | Wine is a payload smoke test only; never in a release note unqualified |
+| UAC/SmartScreen untestable | disclosed in the release note as a known limit |
+| Deprecation before the new version is live | P5 ordering, enforced by checklist |
+| The app stores a secret | saved-history schema has no secret field, by construction |
+| Flathub AI policy violated at submission | human-authored manifest, human-opened PR; I stay off it |
 
 ## 8. Docs and tests mandate
 
-Per Freeman's standing bar: **docs, comments, unit, adversarial, regression,
+Per Freeman's standing bar: **docs, comments, unit, adversarial, regression
 and e2e** on every new or modified code path. Adversarial is the class most
-often silently dropped, so it is named explicitly in P1 and P2 and each
-adversarial test must be shown to go red under a mutation.
+often silently dropped, so each adversarial test must be shown to go red
+under a mutation — a test that cannot fail is not a witness.
 
 ## 9. What this plan does NOT establish
 
 - **It does not prove the algorithm is cryptographically strong.** 25 rounds
-  of SHA3-256 is not a memory-hard KDF. Security rests on master entropy,
-  which is a documented design choice, not a property this work tests.
-- **It does not recover anyone who has lost a master secret.** Stateless
-  means stateless.
-- **It does not fix v1 or v2.** They are frozen; v3 is a new path, not a
-  repair of the old ones. A user on v2 stays on v2 forever unless they
-  choose to rotate.
-- **It does not settle provenance.** 0.3.1 ordered a scrub of Aurora OS
-  references on the reasoning that passgen "was never part of its boot
-  chain", which is true of the boot chain but not of the applet lineage.
-  Whether 0.4.0 names the applet as progenitor is Freeman's call, not mine.
-- **It does not include the MCP server rewrite.** `mcp-server.mjs` gets
-  updated to call the new entry point and keep its nine tools, but its own
-  design is out of scope for 0.4.0.
-- **iOS and wasm are not built**, though the chosen SHA3 library already
-  publishes both variants, so adding them later is a Gradle line rather
-  than a migration.
+  of SHA3-256 is not a memory-hard KDF. Security rests on master entropy.
+- **It does not recover anyone who has lost a master secret.**
+- **It does not fix v1 or v2.** They are frozen. v3 is a new path, and a
+  user who needs v2's output must pin it explicitly, forever.
+- **It does not ship macOS or iOS.** No hardware, no Apple account, and an
+  untested binary for a password tool is worse than none.
+- **It does not verify the Windows binary on consumer hardware.** Built and
+  smoke-tested on a runner; UAC and SmartScreen are disclosed gaps.
+- **It does not deliver a browser extension**, which is the strongest web
+  surface and the obvious next step.
+- **It does not settle provenance.** Whether 0.4.0 names the Aurora applet
+  as progenitor is Freeman's call, not mine.
+- **It does not publish to Flathub.** The manifest and PR must be his.
 
 ## 10. Named unknowns
 
-- Whether `androidTarget()` resolves the KotlinCrypto `jvm` variant. Predicted
-  yes; **unverified by build**.
-- Post-R8 APK size delta for the sha3 dependency. Jar size measured (141 KiB);
-  APK delta not measured.
-- Whether any pre-0.3.1 build ever derived passwords people actually used.
-  Affects only how loudly to warn about v1.
+- Whether `androidTarget()` resolves the KotlinCrypto `jvm` variant.
+  Predicted yes; **unverified by build**.
+- Real app-image and installer sizes. Estimates only, arithmetic shown.
+- Whether SignPath Foundation accepts a project this new.
+- Whether any pre-0.3.1 build derived passwords people actually used.
+- Wine's `MAX_PATH` and Authenticode behaviour — unsourced, and irrelevant
+  if Wine stays a smoke test.
+- `file://` loading of the single-file web target — reasoned, not yet tested.
