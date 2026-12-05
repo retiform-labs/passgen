@@ -53,7 +53,7 @@
   "bugs": {
     "url": "https://github.com/retiform-labs/passgen/issues"
   },
-  "homepage": "https://github.com/retiform-labs/passgen#readme",
+  "homepage": "https://retiform.dev",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.9.0",
