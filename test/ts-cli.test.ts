@@ -23,9 +23,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = resolve(HERE, "../dist/cli/passgen.js");
@@ -428,4 +429,154 @@ test("cli: --context accepts hostile Unicode deterministically", () => {
     assert.equal(a.stdout, b.stdout, `${label} must be deterministic`);
     assert.equal(a.stdout.trim().length, 32, `${label} must keep the requested length`);
   }
+});
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * COMPLETION-GATE REGRESSIONS (2026-12-06)
+ *
+ * Every test in this block pins a defect an adversarial review FOUND, not one
+ * imagined. Each carries the measured evidence in its name or comment so a
+ * future reader can tell a regression from a preference.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+test("cli: a flag is never eaten as another flag's value — `-s --symbols` must refuse", () => {
+  /* THE DEFECT: `passgen -m m -s --symbols -l 32` consumed `--symbols` as the
+   * SERVICE NAME and derived a plausible password with symbols DISABLED, exit 0,
+   * no warning. Measured: `1qlkz3lz…` from that call versus `c)9"%\-5c$…` from
+   * the intended one. A silent divergence is the worst defect a tool whose
+   * whole contract is "same inputs, same password" can have. */
+  const r = run(["-m", "master", "-s", "--symbols", "-l", "32"]);
+  assert.notEqual(r.status, 0, "must refuse rather than derive from '--symbols'");
+  assert.match(r.stderr, /requires a value/i);
+  assert.equal(r.stdout.trim(), "", "must not emit a password");
+});
+
+test("cli: `--opt=value` is accepted — the GNU form that kept the secret out of stderr", () => {
+  /* THE DEFECT: `--master=hunter2` was rejected as an unknown option AND the
+   * rejection message echoed the whole token, writing the master to stderr.
+   * Both halves are pinned: the form must work, and it must agree with the
+   * space-separated form byte for byte. */
+  const eq = run(["--master=same-master", "--service=github.com", "-l", "24"]);
+  const sp = run(["--master", "same-master", "--service", "github.com", "-l", "24"]);
+  assert.equal(eq.status, 0, `--opt=value must parse: ${eq.stderr}`);
+  assert.equal(eq.stdout, sp.stdout, "--opt=value and the spaced form must agree exactly");
+});
+
+test("cli: a rejected non-option token is redacted, never echoed", () => {
+  /* THE DEFECT: `passgen 'MY_SUPER_SECRET_PASS' -s x` printed the whole token in
+   * `Unknown option: MY_SUPER_SECRET_PASS`. A misplaced master is a common
+   * mistake, so the error path was leaking secrets to stderr and to any log
+   * capturing it. */
+  const secret = "MY_SUPER_SECRET_PASS_abcdef";
+  const r = run([secret, "-s", "x"]);
+  assert.notEqual(r.status, 0);
+  assert.ok(!r.stderr.includes(secret), `the secret must not appear in stderr: ${r.stderr}`);
+  assert.match(r.stderr, /redacted/i);
+});
+
+test("cli: --version with junk or an unsupported number refuses without a stack trace", () => {
+  /* THE DEFECT: `--version abc` propagated through to assertVersion and threw an
+   * uncaught RangeError whose stack contained an ABSOLUTE install path
+   * (`file:///home/guan/src/passgen/dist/evidence.js:249`). Also `--version 3xyz`
+   * was silently accepted as 3, because parseInt("3xyz") is 3. */
+  for (const bad of ["abc", "0", "4", "3xyz"]) {
+    const r = run([...VECTOR_ARGS, "--version", bad]);
+    assert.notEqual(r.status, 0, `--version ${bad} must refuse`);
+    assert.ok(
+      !r.stderr.includes("/dist/"),
+      `no absolute build path may reach the operator: ${r.stderr}`,
+    );
+  }
+});
+
+test("cli: trailing junk in a numeric flag is refused, not silently truncated", () => {
+  /* THE DEFECT: parseInt("16junk") is 16, so `-l 16junk` derived a 16-character
+   * password from an input the user did not type. Same for `--symbol-ratio
+   * 50junk` (applied as 50%). */
+  for (const [flag, value] of [["-l", "16junk"], ["--symbol-ratio", "50junk"]] as const) {
+    const r = run([...VECTOR_ARGS, flag, value]);
+    assert.notEqual(r.status, 0, `${flag} ${value} must refuse`);
+  }
+});
+
+test("cli: --generate-master validates --word-count in ITS OWN mode", () => {
+  /* THE DEFECT: --word-count was validated only when mode === "seed-phrase", so
+   * `--generate-master --word-count 100000` emitted 799,308 bytes and `-5`
+   * emitted a single empty byte with exit 0. */
+  for (const n of ["0", "-5", "100000"]) {
+    const r = run(["--generate-master", "--word-count", n]);
+    assert.notEqual(r.status, 0, `--word-count ${n} must refuse in generate-master`);
+  }
+});
+
+test("cli: the master can arrive without touching argv", () => {
+  /* THE DEFECT: the master was argv-only, and /proc/<pid>/cmdline is mode 444 —
+   * measured cross-uid, another user recovered it from `ps`. There was no stdin
+   * path at all (`grep -n stdin` found nothing). These pin that the safe
+   * channels exist AND produce the same password as argv, because a "safe
+   * channel" that derives something different is worse than none. */
+  const viaArgv = run(["-m", "identical-master", "-s", "svc", "-i", "ident", "-l", "24"]);
+  assert.equal(viaArgv.status, 0, viaArgv.stderr);
+
+  const stdinRun = spawnSync(
+    process.execPath,
+    [CLI, "--master-stdin", "-s", "svc", "-i", "ident", "-l", "24"],
+    { input: "identical-master\n", encoding: "utf8" },
+  );
+  assert.equal(stdinRun.status, 0, `--master-stdin failed: ${stdinRun.stderr}`);
+  assert.equal(
+    stdinRun.stdout,
+    viaArgv.stdout,
+    "stdin and argv must derive the SAME password — a trailing newline must not change it",
+  );
+
+  const tmp = mkdtempSync(join(tmpdir(), "passgen-mf-"));
+  try {
+    const file = join(tmp, "master");
+    writeFileSync(file, "identical-master\n", { mode: 0o600 });
+    const fileRun = run(["--master-file", file, "-s", "svc", "-i", "ident", "-l", "24"]);
+    assert.equal(fileRun.status, 0, `--master-file failed: ${fileRun.stderr}`);
+    assert.equal(fileRun.stdout, viaArgv.stdout, "--master-file must agree with argv");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("cli: `-m` does not warn on a pipe, so scripted callers are unaffected", () => {
+  /* The argv warning is gated on isTTY. If it fired on a pipe it would be a
+   * behaviour change pushed through the output channel, and it would break every
+   * harness that parses stderr. */
+  const r = run([...VECTOR_ARGS]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(
+    !r.stderr.includes("command line"),
+    "the argv notice must not fire when output is piped",
+  );
+});
+
+test("cli: --entropy never reports more bits for the password than for the master", () => {
+  /* THE DEFECT: `estimatePasswordEntropy` computes order-0 Shannon entropy of the
+   * OBSERVED distribution and multiplies by length. For a 64-char v3 password it
+   * reported 785 bits — against a hard ceiling of 256, because the password is a
+   * deterministic function of one KDF output. The CLI printed that figure as
+   * advice, so it was a number a user would act on.
+   *
+   * The estimator is frozen 0.3.x API and unchanged; the DISPLAY now caps at the
+   * master's estimate and says when the cap bit. This pins the display. */
+  const r = run(["-m", "a-strong-master-secret", "-s", "github.com", "-l", "64", "--entropy"]);
+  assert.equal(r.status, 0, r.stderr);
+
+  const bitsOf = (line: string) => Number(/~(\d+) bits/.exec(line)?.[1] ?? NaN);
+  const masterLine = r.stdout.split("\n").find((l) => l.includes("Master entropy")) ?? "";
+  const passLine = r.stdout.split("\n").find((l) => l.includes("Password entropy")) ?? "";
+
+  assert.ok(masterLine, `master line missing: ${r.stdout}`);
+  assert.ok(passLine, `password line missing: ${r.stdout}`);
+  const master = bitsOf(masterLine);
+  const pass = bitsOf(passLine);
+  assert.ok(
+    pass <= master,
+    `password bits (${pass}) must not exceed master bits (${master}) — that is impossible`,
+  );
+  assert.match(passLine, /BOUNDED BY THE MASTER/, "the cap must be stated, not silently applied");
 });

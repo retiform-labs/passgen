@@ -184,6 +184,46 @@ interface Resolved {
 }
 
 /**
+ * Refuse a nullish derivation component instead of coercing it.
+ *
+ * ⚠️ WHY THIS EXISTS, and why it is NOT inside `resolve()`: `resolve()` is
+ * shared with {@link buildAuditDigest}, which by design has no secret — the
+ * digest omits it so it can be shared safely. A guard there would make the
+ * digest of any real call throw.
+ *
+ * The defect it closes is real and measured. `resolve()` used to coerce with
+ * `String(opts.x ?? "")` above the version dispatch, on the strength of a
+ * comment claiming "v1/v2 coerce with `|| ""`". That comment was false: v1's
+ * legacy engine built the seed with a bare template literal, so `secret: null`
+ * became the four characters "null" while this file made it "". Measured on v1
+ * with secret null — legacy `3qkxhp5j3r34cra9uw8p4a72hwk30jm1`, this file
+ * `4ekr8h1vo1kasekuc31a397qtq1mzjjh`. Two different passwords, both returned
+ * without error, on the one contract this file's header calls byte-frozen.
+ *
+ * Legacy also THREW on a nullish `uri`/`user` (round 2 dereferences `.length`),
+ * so the coercion additionally turned a loud failure into a plausible password.
+ *
+ * Rather than reproduce that inherited asymmetry, the derivation refuses the
+ * input. No shipped path passes nullish: the CLI defaults to "" and the MCP
+ * schema requires a string.
+ *
+ * @param opts - Derivation options, before resolution.
+ * @throws TypeError when `uri`, `user` or `secret` is null or undefined.
+ */
+function assertComponentsString(opts: DeriveOptions): void {
+  for (const field of ["uri", "user", "secret"] as const) {
+    const value = opts[field];
+    if (value === null || value === undefined) {
+      throw new TypeError(
+        `derivePassword: \`${field}\` is ${String(value)}. Pass a string — a ` +
+          `nullish component would derive a different password than the same ` +
+          `call did under 0.3.x, which is a silent divergence, not an error.`,
+      );
+    }
+  }
+}
+
+/**
  * Apply defaults and clamp ranges.
  *
  * Clamping (rather than throwing) matches the legacy CLI and MCP contract,
@@ -193,13 +233,11 @@ interface Resolved {
  */
 function resolve(opts: DeriveOptions): Resolved {
   const len = opts.lengthOption;
+
   return {
-    // v1/v2 coerce with `|| ""` and df v3 normalizes internally, so a plain
-    // String() here is enough; the version-specific differences live in
-    // buildSeedBytes, not here.
-    uri: String(opts.uri ?? ""),
-    user: String(opts.user ?? ""),
-    secret: String(opts.secret ?? ""),
+    uri: String(opts.uri),
+    user: String(opts.user),
+    secret: String(opts.secret),
     lengthOption:
       typeof len === "number" && Number.isFinite(len)
         ? Math.max(MIN_WORD_LENGTH, Math.min(MAX_WORD_LENGTH, Math.trunc(len)))
@@ -380,6 +418,7 @@ function applyEmoji(
  * @returns The generated password.
  */
 export function generatePassword(opts: DeriveOptions): string {
+  assertComponentsString(opts);
   return generateRound(resolve(opts));
 }
 
@@ -398,6 +437,7 @@ export function generatePassword(opts: DeriveOptions): string {
  * @returns The derived password.
  */
 export function derivePassword(opts: DeriveOptions): string {
+  assertComponentsString(opts);
   const r: Resolved = { ...resolve(opts) };
 
   // v3: the KDF carries the entire work factor, so the state-mutation chain is

@@ -25,6 +25,7 @@ import {
   MAX_WORD_LENGTH,
   MIN_WORD_LENGTH,
   SYMBOLS,
+  buildAuditDigest,
   derivePassword,
   generateEmojiPhrase,
   generatePassword,
@@ -33,6 +34,10 @@ import {
   validateMnemonic,
   type DeriveOptions,
 } from "../src/index.ts";
+/* `scrypt` is deliberately NOT re-exported from the index barrel — it is an
+ * implementation detail of v3, not API. The parameter guards are still worth
+ * attacking directly, so this test reaches into the module. */
+import { scrypt } from "../src/scrypt.ts";
 
 const BASE: DeriveOptions = {
   uri: "example.com",
@@ -569,4 +574,107 @@ test("adversarial: numeric and object components do not throw and do not leak", 
   // which assertSane would catch — so assert what actually happens for one.
   const plain = derivePassword({ ...BASE, uri: {} as unknown, version: 3 });
   assertSane(plain, "plain-object uri");
+});
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * COMPLETION-GATE HARDENING (2026-12-06)
+ *
+ * Defects found by an adversarial review, each pinned with the measurement that
+ * proved it. These are ADVERSARIAL in the sense the six-class bar means: they
+ * feed the code input an author would not volunteer.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+test("scrypt: N above 2^31 is rejected, not silently truncated by the int32 & check", () => {
+  /* THE DEFECT: `(N & (N-1)) !== 0` coerces both operands to int32. At
+   * N = 2^32+1 the truncation gave 1 & 0 = 0 — "a power of two" — and the
+   * function then died inside the allocator, which is not a validation.
+   * 2^31+2 was correctly rejected all along, which is why the hole hid. */
+  /* 2^32+1 is NOT a power of two — the int32 truncation reported it as one.
+   * This is the case the bitwise check got wrong and the bit-string check gets
+   * right. */
+  assert.throws(
+    () => scrypt("p", "s", { N: 2 ** 32 + 1, r: 8, p: 1, dkLen: 32 }),
+    /must be a power of 2/,
+    "2^32+1 must be rejected BY THE POWER-OF-TWO CHECK, not by the allocator",
+  );
+
+  /* 2^32 IS a genuine power of two and legal per RFC §2 — it is only refused
+   * because it needs a 4 TiB table. Different guard, and the distinction is
+   * worth pinning: conflating them would either weaken the power-of-two check
+   * or let the allocator do the rejecting. */
+  assert.throws(
+    () => scrypt("p", "s", { N: 2 ** 32, r: 8, p: 1, dkLen: 32 }),
+    /need \d+ MiB/,
+    "2^32 must be rejected BY THE MEMORY BOUND, with an actionable message",
+  );
+
+  // Control: a legal N still works, so the guards are not simply refusing everything.
+  assert.equal(scrypt("p", "s", { N: 16, r: 1, p: 1, dkLen: 32 }).length, 32);
+});
+
+test("scrypt: an unbounded dkLen is refused rather than reaching the allocator", () => {
+  /* THE DEFECT: dkLen was checked only for >= 1, so dkLen: 2^40 proceeded to
+   * allocation. RFC 7914 §14 requires guarding unreasonably large parameters. */
+  assert.throws(
+    () => scrypt("p", "s", { N: 16, r: 1, p: 1, dkLen: 2 ** 40 }),
+    /dkLen must be <=/,
+  );
+});
+
+test("derive: a nullish component is REFUSED, never coerced into a different password", () => {
+  /* THE DEFECT and its measurement, from the gate review:
+   *
+   * `resolve()` coerced with `String(x ?? "")` above the version dispatch, on the
+   * strength of a comment claiming v1 used `|| ""`. It did not — the legacy
+   * engine used a bare template literal, so `secret: null` became the four
+   * characters "null". Measured on v1: legacy `3qkxhp5j3r34cra9uw8p4a72hwk30jm1`,
+   * this library `4ekr8h1vo1kasekuc31a397qtq1mzjjh`. Two passwords, no error.
+   *
+   * Legacy also THREW on a nullish uri/user (round 2 dereferences .length), so
+   * coercion turned a loud failure into a plausible credential.
+   *
+   * The fix refuses outright. This test pins the THROW, deliberately — pinning a
+   * derived value would re-arm the divergence. */
+  for (const version of [1, 2, 3] as const) {
+    for (const field of ["uri", "user", "secret"] as const) {
+      const opts: Record<string, unknown> = {
+        uri: "a",
+        user: "b",
+        secret: "s",
+        lengthOption: 24,
+        version,
+      };
+      opts[field] = null;
+      assert.throws(
+        () => derivePassword(opts as never),
+        TypeError,
+        `v${version}: nullish ${field} must throw, never derive`,
+      );
+      opts[field] = undefined;
+      assert.throws(
+        () => derivePassword(opts as never),
+        TypeError,
+        `v${version}: undefined ${field} must throw, never derive`,
+      );
+    }
+  }
+});
+
+test("derive: an empty-string component still derives — only NULLISH is refused", () => {
+  /* The guard must not over-correct. An empty string is a legitimate, deliberate
+   * input (a service with no identity), and it must still produce a password —
+   * otherwise the fix for a silent divergence would break a working call. */
+  const p = derivePassword({ uri: "", user: "", secret: "", lengthOption: 24, version: 3 });
+  assert.equal(p.length, 24);
+});
+
+test("audit digest: works WITHOUT a secret — that is what makes it safe to share", () => {
+  /* The nullish guard lives on the two derivation entry points, NOT in
+   * `resolve()`, precisely because `buildAuditDigest` omits the secret by design.
+   * A guard in resolve() made the digest of every real call throw — caught by an
+   * existing CLI test before this one existed. This pins the property directly
+   * so the guard cannot creep back up a layer. */
+  const d = buildAuditDigest({ uri: "a", user: "b", lengthOption: 24, version: 3 });
+  assert.equal(typeof d, "string");
+  assert.ok(d.length >= 32);
 });

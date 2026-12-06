@@ -13,11 +13,20 @@
  *
  * v2  NUL-delimited: `\t${uri}\0${user}\0${secret}\0${salt}`
  *     Fixed the concatenation ambiguity but introduced two new ones:
- *       - a NUL inside any component still shifts the boundaries
- *         (measured: ('a\0b','c') and ('a','b\0c') collide under v2)
+ *       - a NUL inside any component still shifts the boundaries AT THE SEED
+ *         LAYER — measured: seed bytes for ('a\0b','c') and ('a','b\0c') are
+ *         byte-identical.
+ *         ⚠️ BUT NOT AT THE SHIPPED ENTRY POINT. `derivePassword` runs 25
+ *         rounds, and rounds 2..24 rehash `uri` and `user` SEPARATELY through
+ *         `cyrb53`, which destroys the boundary collapse. Measured on v2:
+ *         `generatePassword` collides (both give `51pwqqrdzj73z46aqmve3ljd`),
+ *         `derivePassword` does NOT (`24sy1ucg3cw0f5jnb721xk06` vs
+ *         `2vjg3wtyuhgk7uwtftcn10y6`). A prior version of this comment stated
+ *         the collision without that scope, overstating a risk no user path has.
  *       - components are used verbatim, so an NFC and an NFD spelling of the
  *         same visual string derive different passwords
- *     FROZEN FOREVER. Both defects are pinned by regression tests.
+ *     FROZEN FOREVER. Both defects are pinned by regression tests — the NUL one
+ *     on BOTH functions, since they disagree.
  *
  * v3  length-prefixed and normalized:
  *       "v3"\0 || lp(uri) || lp(user) || lp(secret) || lp(salt) || lp(context)

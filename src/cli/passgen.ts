@@ -16,7 +16,7 @@
  * and buys a build that actually works.
  */
 
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 import {
@@ -79,10 +79,26 @@ interface CliOptions {
   wordCount: number;
   symbolCount: number;
   validatePhrase: string | null;
+  /* Raw numeric arguments, captured verbatim so they can be validated for
+   * trailing junk BEFORE they are parsed. parseInt("16junk") is 16, which is how
+   * a typo used to become a plausible password. `undefined` means the flag was
+   * not supplied and the default stands. */
+  lengthRaw?: string;
+  versionRaw?: string;
+  wordCountRaw?: string;
+  symbolCountRaw?: string;
+  symbolRatioRaw?: string;
+  emojiRatioRaw?: string;
+  /* Where the master came from, so the security notice can be specific:
+   * argv is world-readable through /proc/<pid>/cmdline; env and stdin are not. */
+  masterSource: "argv" | "env" | "stdin" | "file" | "none";
 }
 
 /** Word counts BIP-39 permits. */
 const VALID_SEED_COUNTS = [12, 15, 18, 21, 24];
+
+/** Derivation versions this build can produce. v1/v2 are frozen; v3 is current. */
+const VALID_VERSIONS = [1, 2, 3];
 
 /** Modes that do not require a master secret. */
 const MASTER_OPTIONAL: readonly Mode[] = [
@@ -150,6 +166,13 @@ Info & Audit:
 
 Master secret may also be set via PASSGEN_MASTER env var.
 
+  --master-stdin           Read the master from stdin (fd 0). NOT world-readable.
+  --master-file <path>     Read the master from a file. NOT world-readable.
+
+⚠️  "-m <secret>" puts the master in this process's command line, which
+    /proc/<pid>/cmdline exposes to every local user while it runs. Use
+    --master-stdin, --master-file, or PASSGEN_MASTER instead on a shared host.
+
 Modes are mutually exclusive — the first mode flag wins.
 
 ⚠️  Version 3 is the default. A call that omits --version derives a DIFFERENT
@@ -187,13 +210,68 @@ function parseArgs(argv: string[]): CliOptions {
     wordCount: 24,
     symbolCount: 12,
     validatePhrase: null,
+    masterSource: process.env.PASSGEN_MASTER ? "env" : "none",
   };
 
+  /* ── SECRET HYGIENE ────────────────────────────────────────────────────
+   * `--master` on the command line is world-readable: /proc/<pid>/cmdline is
+   * mode 444, so ANY local user can recover the master from `ps` while the
+   * process runs. /proc/<pid>/environ is 400 and denied to other uids, so
+   * PASSGEN_MASTER is the safe channel and this CLI never offers a stdin path —
+   * a gap this parser cannot close on its own, documented in --help.
+   *
+   * What it CAN do: never echo a secret back. A rejected option used to print
+   * its whole argument, so `passgen --master=hunter2` wrote the secret to
+   * stderr, and a stray positional master printed itself too.
+   * ─────────────────────────────────────────────────────────────────────── */
+  let sawDoubleDash = false;
   for (let i = 2; i < argv.length; i++) {
-    const arg = argv[i];
-    // Every value-taking flag advances i; `?? ""` keeps the type honest when a
-    // flag is the last token and no value follows.
-    const next = (): string => argv[++i] ?? "";
+    let arg = argv[i];
+
+    /* `--` ends option parsing: everything after it is positional. Standard
+     * getopt behaviour, and its absence meant there was no way to pass a
+     * service name that begins with a dash. */
+    if (sawDoubleDash) {
+      console.error(`Error: unexpected positional argument (redacted, ${arg.length} chars)`);
+      process.exit(1);
+    }
+    if (arg === "--") {
+      sawDoubleDash = true;
+      continue;
+    }
+
+    /* `--opt=value` — the GNU form. Accepting it removes the most common way a
+     * user's secret lands in an error message, because the rejected form WAS
+     * echoing the whole token. */
+    let inlineValue: string | null = null;
+    if (arg.startsWith("--") && arg.includes("=")) {
+      const eq = arg.indexOf("=");
+      inlineValue = arg.slice(eq + 1);
+      arg = arg.slice(0, eq);
+    }
+
+    /* Every value-taking flag advances i. `?? ""` keeps the type honest when a
+     * flag is the last token, and the loop then exits with an empty value —
+     * which the mode guards below reject.
+     *
+     * ⚠️ THE GUARD THAT WAS MISSING: `-s --symbols` used to consume `--symbols`
+     * as the SERVICE NAME, silently disabling symbols and deriving a plausible
+     * wrong password with exit 0. The tool's entire contract is "same inputs,
+     * same password", so a silent divergence is the worst defect it can have.
+     * An option that begins with `-` is refused as a value unless the caller
+     * wrote `--opt=-value` or used `--` first. */
+    const next = (): string => {
+      if (inlineValue !== null) return inlineValue;
+      const peek = argv[i + 1];
+      if (peek !== undefined && peek.startsWith("-") && peek !== "-") {
+        console.error(
+          `Error: ${arg} requires a value, but the next token looks like an option. ` +
+          `Use ${arg}=<value> if the value really starts with a dash.`,
+        );
+        process.exit(1);
+      }
+      return argv[++i] ?? "";
+    };
     switch (arg) {
       case "-s":
       case "--service":
@@ -206,10 +284,37 @@ function parseArgs(argv: string[]): CliOptions {
       case "-m":
       case "--master":
         opts.master = next();
+        opts.masterSource = "argv";
         break;
+      /* ── THE SAFE MASTER CHANNELS ──────────────────────────────────────
+       * `-m` puts the master in argv, and /proc/<pid>/cmdline is mode 444 —
+       * ANY local user can read it from `ps` while the process runs. Measured
+       * cross-uid on this box: `sudo -u <other> cat /proc/<pid>/cmdline`
+       * recovered the master; `/proc/<pid>/environ` returned Permission denied.
+       * So the master has to be able to arrive somewhere argv cannot reach.
+       * ───────────────────────────────────────────────────────────────── */
+      case "--master-stdin":
+        /* fd 0. Piped input cannot be read by another user, and it does not
+         * reach shell history. Trailing newline stripped because `echo secret |`
+         * is the obvious invocation and a stray 
+ would silently change every
+         * derived password. */
+        opts.master = readFileSync(0, "utf8").replace(/\r?\n$/, "");
+        opts.masterSource = "stdin";
+        break;
+      case "--master-file": {
+        const path = next();
+        if (!path) {
+          console.error("Error: --master-file requires a path");
+          process.exit(1);
+        }
+        opts.master = readFileSync(path, "utf8").replace(/\r?\n$/, "");
+        opts.masterSource = "file";
+        break;
+      }
       case "-l":
       case "--length":
-        opts.length = parseInt(next(), 10);
+        opts.lengthRaw = next();
         break;
       case "-S":
       case "--symbols":
@@ -224,13 +329,13 @@ function parseArgs(argv: string[]): CliOptions {
         opts.emoji = true;
         break;
       case "--symbol-ratio":
-        opts.symbolRatio = parseInt(next(), 10) / 100;
+        opts.symbolRatioRaw = next();
         break;
       case "--emoji-ratio":
-        opts.emojiRatio = parseInt(next(), 10) / 100;
+        opts.emojiRatioRaw = next();
         break;
       case "--version":
-        opts.version = parseInt(next(), 10);
+        opts.versionRaw = next();
         break;
       case "--context":
         opts.context = next();
@@ -242,10 +347,10 @@ function parseArgs(argv: string[]): CliOptions {
         opts.mode = "emoji-phrase";
         break;
       case "--word-count":
-        opts.wordCount = parseInt(next(), 10);
+        opts.wordCountRaw = next();
         break;
       case "--symbol-count":
-        opts.symbolCount = parseInt(next(), 10);
+        opts.symbolCountRaw = next();
         break;
       case "--validate":
         opts.mode = "validate";
@@ -276,9 +381,54 @@ function parseArgs(argv: string[]): CliOptions {
         process.exit(0);
         break;
       default:
-        console.error(`Unknown option: ${arg}`);
+        /* Redacted on purpose. A rejected token may BE the secret: the common
+         * mistake `--master=hunter2` arrives here, and echoing it writes the
+         * master to stderr and therefore to any log capturing stderr. Name the
+         * option, never its payload. */
+        console.error(
+          `Unknown option: ${arg.startsWith("-") ? arg : `<redacted, ${arg.length} chars>`}`,
+        );
         process.exit(1);
     }
+  }
+
+  /* ── STRICT NUMERIC VALIDATION ─────────────────────────────────────────
+   * `parseInt("16junk")` is 16 and `parseInt("50junk")` is 50, so a typo used to
+   * be accepted with the junk silently discarded — a plausible password from an
+   * input the user did not type. Every numeric flag is now checked for trailing
+   * non-numeric characters. NaN and out-of-range still clamp, per the 0.3.6
+   * contract; only genuinely malformed input is refused.
+   * ───────────────────────────────────────────────────────────────────── */
+  const strictInt = (raw: string, flag: string): number => {
+    const trimmed = raw.trim();
+    if (trimmed !== "" && !/^-?\d+$/.test(trimmed)) {
+      console.error(`Error: ${flag} expects an integer, got \`${trimmed}\``);
+      process.exit(1);
+    }
+    return parseInt(trimmed, 10);
+  };
+  if (opts.versionRaw !== undefined) opts.version = strictInt(opts.versionRaw, "--version");
+  if (opts.lengthRaw !== undefined) opts.length = strictInt(opts.lengthRaw, "--length");
+  if (opts.wordCountRaw !== undefined) opts.wordCount = strictInt(opts.wordCountRaw, "--word-count");
+  if (opts.symbolCountRaw !== undefined) opts.symbolCount = strictInt(opts.symbolCountRaw, "--symbol-count");
+  if (opts.symbolRatioRaw !== undefined) opts.symbolRatio = strictInt(opts.symbolRatioRaw, "--symbol-ratio") / 100;
+  if (opts.emojiRatioRaw !== undefined) opts.emojiRatio = strictInt(opts.emojiRatioRaw, "--emoji-ratio") / 100;
+
+  /* --version is validated HERE, not left to reach assertVersion through the
+   * derivation. An unguarded RangeError printed a full stack trace containing
+   * the absolute install path — `file:///home/.../dist/evidence.js:249` — to an
+   * operator who had simply typed a bad number. */
+  if (!VALID_VERSIONS.includes(opts.version)) {
+    console.error(`Error: --version must be one of: ${VALID_VERSIONS.join(", ")}`);
+    process.exit(1);
+  }
+
+  /* --word-count is validated in EVERY mode that consumes it. It was checked
+   * only for --seed-phrase, so `--generate-master --word-count 100000` emitted
+   * 799,308 bytes and `-5` emitted a single empty byte with exit 0. */
+  if (opts.mode === "generate-master" && (Number.isNaN(opts.wordCount) || opts.wordCount < 1 || opts.wordCount > 100)) {
+    console.error("Error: --word-count must be between 1 and 100 for --generate-master");
+    process.exit(1);
   }
 
   // Clamp the password length, per 0.3.6: NaN and out-of-range both collapse to
@@ -369,6 +519,25 @@ function showEmojiSet(): void {
  */
 export function main(argv: string[]): void {
   const cli = parseArgs(argv);
+
+  /* ⚠️ WARN ONCE, TO A TERMINAL ONLY, when the master came in on argv.
+   *
+   * /proc/<pid>/cmdline is mode 444: every local user can read `ps` output
+   * while this process runs. /proc/<pid>/environ is 400 and denied. So `-m`
+   * publishes the master and `PASSGEN_MASTER` does not.
+   *
+   * Gated on isTTY because a script or a test harness pipes its output, and a
+   * notice on a pipe is noise that would break `passgen --check-master x | ...`
+   * — worse, it would be a behaviour change pushed through the output channel.
+   * Never on stdout, always on stderr. */
+  if (cli.masterSource === "argv" && process.stderr.isTTY) {
+    console.error(
+      "⚠️  The master was passed with -m, which puts it in this process's command line.\n" +
+        "    Any local user can read it from `ps` while this runs. Prefer:\n" +
+        "      passgen --master-stdin ...        (echo \"$MASTER\" | passgen --master-stdin ...)\n" +
+        "      PASSGEN_MASTER=... passgen ...    (inherited by child processes)",
+    );
+  }
 
   /* A context is a SECOND SECRET, and a version-scoped one.
    *
@@ -529,12 +698,35 @@ export function main(argv: string[]): void {
 
       if (cli.showEntropy) {
         const masterBits = estimateMasterEntropy(cli.master);
-        const passBits = estimatePasswordEntropy(password);
+        /* ⚠️ THE PASSWORD'S ENTROPY IS BOUNDED BY THE MASTER'S, and the raw
+         * estimator cannot see that.
+         *
+         * `estimatePasswordEntropy` computes order-0 Shannon entropy of the
+         * OBSERVED character distribution and multiplies by length. For a
+         * 64-character v3 password it reports 785 bits — against a hard ceiling
+         * of 256, because the password is a deterministic function of one KDF
+         * output and cannot carry more entropy than its input. Reporting 785
+         * and labelling it "Very Strong" is not a rounding error; it is a number
+         * a user acts on.
+         *
+         * The estimator itself is frozen 0.3.x behaviour and stays as it is (its
+         * docstring says so, and a library caller may want the raw shape). The
+         * fix belongs HERE, where the master is known and the number is printed
+         * as advice: cap at the master's estimate, and say when the cap bites. */
+        const rawPassBits = estimatePasswordEntropy(password);
+        const passBits = Math.min(rawPassBits, masterBits);
         console.log(`# Password: ${password}`);
         console.log(
           `# Master entropy estimate: ~${masterBits} bits (${classifyStrength(masterBits)})`,
         );
-        console.log(`# Password entropy estimate: ~${passBits} bits`);
+        console.log(
+          rawPassBits > masterBits
+            ? `# Password entropy estimate: ~${passBits} bits — BOUNDED BY THE MASTER ` +
+              `(the raw character-distribution estimate is ${rawPassBits} bits, which is ` +
+              `impossible: this password is a deterministic function of the master and ` +
+              `cannot carry more entropy than it does)`
+            : `# Password entropy estimate: ~${passBits} bits`,
+        );
         /* A context is a second secret carrying UNKNOWN entropy that these
          * two figures cannot see. Printing them unqualified would understate
          * the real strength for anyone reading the numbers as the whole story. */

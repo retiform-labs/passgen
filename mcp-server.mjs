@@ -64,21 +64,50 @@ import {
 } from './dist/node/diceware.js'
 import { checkMasterPwned } from './dist/node/breach.js'
 
+/* Express renders stack traces — including absolute install paths and the
+ * dependency layout — in its error handler unless NODE_ENV is 'production'.
+ * It was unset, so an unauthenticated caller could GET a 413 or a malformed
+ * JSON body and read our filesystem structure back out of the response.
+ * This must run before express is constructed anywhere below. */
+process.env.NODE_ENV ||= 'production'
+
 // ── Transport Detection ───────────────────────────────
 /**
- * detectTransport — Determine MCP transport mode from env, args, or TTY state.
- * Priority: PASSGEN_MCP_TRANSPORT env → CLI flags → TTY detection → http default.
+ * detectTransport — Determine MCP transport mode from env or explicit CLI flags.
+ *
+ * Priority: PASSGEN_MCP_TRANSPORT env → explicit CLI flag → stdio.
+ *
+ * ⚠️ A BOUND PORT IS NEVER INFERRED. This function used to fall through to
+ * `http` whenever both stdin and stdout were TTYs — i.e. exactly the interactive
+ * case — which meant running `mcp-server.mjs` by hand silently opened a
+ * password-derivation oracle on the network. The default is now `stdio`, and a
+ * listening socket requires the operator to ask for one by name.
+ *
  * @returns {'stdio'|'http'|'sse'} Transport mode
  */
 function detectTransport() {
   const env = process.env.PASSGEN_MCP_TRANSPORT?.toLowerCase()
   if (env && ['stdio', 'http', 'sse'].includes(env)) return env
   const args = process.argv.slice(2)
-  if (args.includes('--stdio')) return 'stdio'
   if (args.includes('--http')) return 'http'
   if (args.includes('--sse')) return 'sse'
-  if (!process.stdin.isTTY && !process.stdout.isTTY) return 'stdio'
-  return 'http'
+  return 'stdio'
+}
+
+/**
+ * resolveHost — The interface an HTTP/SSE listener binds to.
+ *
+ * Loopback by default. Widening requires PASSGEN_MCP_HOST or `--host <addr>`,
+ * which is a deliberate act with a paper trail in the operator's shell.
+ *
+ * @returns {string} Interface address for app.listen().
+ */
+function resolveHost() {
+  const fromEnv = process.env.PASSGEN_MCP_HOST
+  if (fromEnv) return fromEnv
+  const idx = process.argv.indexOf('--host')
+  if (idx !== -1 && process.argv[idx + 1]) return process.argv[idx + 1]
+  return '127.0.0.1'
 }
 
 /**
@@ -90,9 +119,19 @@ function buildServerConfig(transport) {
   const base = { name: 'passgen-mcp', version: '1.0.0' }
   switch (transport) {
     case 'stdio':  return { ...base, server: { connection: { type: 'cli' } } }
-    case 'sse':    return { ...base, server: { connection: { type: 'sse', port: 48188 } } }
+    /* `host` is passed straight through to express's `app.listen(port, host)`.
+     * Omitting it is Node's default, which is every interface — the defect this
+     * closes. `url` is required by the config type and is the browser-facing
+     * form of the same address; it is not a second bind decision. */
+    case 'sse': {
+      const host = resolveHost()
+      return { ...base, server: { connection: { type: 'sse', url: `http://${host}:48188`, port: 48188, host } } }
+    }
     case 'http':
-    default:       return { ...base, server: { connection: { type: 'http', port: 48188 } } }
+    default: {
+      const host = resolveHost()
+      return { ...base, server: { connection: { type: 'http', url: `http://${host}:48188`, port: 48188, host } } }
+    }
   }
 }
 
@@ -396,7 +435,30 @@ if (isMain) {
   console.log(`[Passgen MCP] Transport: ${TRANSPORT}`)
   const serverConfig = buildServerConfig(TRANSPORT)
   serverConfig.tools = tools
-  server = createSimpleServer(serverConfig)
+  /* ⚠️ `@retiform/mcp-ai` calls `app.use(cors())` unconditionally, before any
+   * middleware an embedder can supply, so `Access-Control-Allow-Origin: *`
+   * cannot be configured away. It CAN be overridden by a later middleware, and
+   * the effect worth killing is specific: a browser page the operator happens to
+   * visit can POST to this loopback port and drive a derivation oracle.
+   *
+   * A CLI or agent MCP client never sends `Origin`; a browser always does for a
+   * cross-origin request. Refusing any request that carries one removes the
+   * entire browser class without touching legitimate clients. */
+  const rejectBrowserOrigins = (req, res, next) => {
+    if (req.headers.origin) {
+      res.status(403).json({ error: 'Browser-originated requests are not accepted' })
+      return
+    }
+    next()
+  }
+  server = createSimpleServer(serverConfig, {
+    express: {
+      preRouteMiddleware: [rejectBrowserOrigins],
+      // Bound the request body: `scrypt` is synchronous, so a huge payload is a
+      // free denial of service on the event loop (10 MB measured 5.3 s).
+      jsonBodyParser: { limit: '1mb' },
+    },
+  })
   await server.start()
   console.log(`[Passgen MCP] Ready — ${tools.length} tools loaded`)
   console.log(`[Passgen MCP] Tools: generate_password | generate_seed_phrase | generate_emoji_phrase | generate_diceware_passphrase | analyze_master_strength | check_entropy | check_master_breach | get_diceware_wordlist_info | audit_params`)

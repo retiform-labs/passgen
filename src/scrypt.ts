@@ -420,8 +420,18 @@ function validateParams(params: ScryptParams): void {
   if (!Number.isInteger(N) || N <= 1) {
     throw new RangeError(`scrypt N must be an integer > 1, got ${N}`);
   }
-  // §2: "a power of 2". (N & (N-1)) is 0 exactly for powers of two.
-  if ((N & (N - 1)) !== 0) {
+  /* §2: "a power of 2".
+   *
+   * ⚠️ `&` converts its operands to INT32, so the classic `(N & (N-1)) !== 0`
+   * test is only valid below 2^31. At N = 2^32+1 the truncation makes
+   * `toInt32(N) & toInt32(N-1)` evaluate to 1 & 0 = 0, i.e. "a power of two",
+   * and the function then died inside allocation instead. A validation that
+   * fails by accident of when the allocator gives up is not a validation.
+   *
+   * The float form has no width limit at all: for any integer N, `N & (N-1)`'s
+   * intent is "exactly one bit set", which `N.toString(2)` answers directly and
+   * correctly for every double-representable integer. */
+  if (N > Number.MAX_SAFE_INTEGER || (N & (N - 1)) !== 0 || !/^10+$/.test(N.toString(2))) {
     throw new RangeError(`scrypt N must be a power of 2, got ${N}`);
   }
   if (!Number.isInteger(r) || r < 1) {
@@ -433,6 +443,14 @@ function validateParams(params: ScryptParams): void {
   if (!Number.isInteger(dkLen) || dkLen < 1) {
     throw new RangeError(`scrypt dkLen must be a positive integer, got ${dkLen}`);
   }
+  /* §14 requires guarding against unreasonably large parameters, and §2 caps
+   * dkLen at (2^32-1)*32. Without an upper bound the function accepted
+   * dkLen = 2^40 and died in the allocator, which is a denial of service rather
+   * than a rejection. */
+  const DK_LEN_MAX = (2 ** 32 - 1) * 32;
+  if (dkLen > DK_LEN_MAX) {
+    throw new RangeError(`scrypt dkLen must be <= ${DK_LEN_MAX}, got ${dkLen}`);
+  }
   // §2: N < 2^(128*r/8). Above this the Integerify/modular arithmetic over
   // 32-bit words no longer addresses the table correctly.
   if (N >= 2 ** (16 * r)) {
@@ -441,6 +459,28 @@ function validateParams(params: ScryptParams): void {
   // §2: p <= ((2^32-1)*32) / (128*r).
   if (p > ((2 ** 32 - 1) * 32) / (128 * r)) {
     throw new RangeError(`scrypt p is too large for r=${r}, got ${p}`);
+  }
+  /* ⚠️ MEMORY SANITY — the RFC bound above is enormous on purpose.
+   *
+   * §2 permits N < 2^128 and p up to ~2^27/r, which describes a 4-terabyte
+   * allocation at N = 2^32, r = 8. Those are LEGAL parameters that no machine
+   * can serve, so without a practical bound the function accepts them and dies
+   * inside `new ArrayBuffer` — a denial of service, not a rejection. §14 names
+   * this obligation explicitly ("should check ... that the parameters are not
+   * unreasonably large").
+   *
+   * 1 GiB is generous: the shipped configuration (N=32768, r=8) allocates
+   * 33.5 MB, so this is 30x headroom for a caller who wants a heavier KDF, and
+   * still a bound. The V table is N * 128 * r bytes. */
+  const SCRYPT_MAX_MEMORY_BYTES = 2 ** 30;
+  const workingSet = N * 128 * r;
+  if (workingSet > SCRYPT_MAX_MEMORY_BYTES) {
+    throw new RangeError(
+      `scrypt parameters need ${(workingSet / 2 ** 20).toFixed(0)} MiB ` +
+        `(N=${N}, r=${r}); the limit is ${SCRYPT_MAX_MEMORY_BYTES / 2 ** 20} MiB. ` +
+        `These are legal per RFC 7914 §2 but not servable — refusing instead of ` +
+        `failing in the allocator.`,
+    );
   }
 }
 

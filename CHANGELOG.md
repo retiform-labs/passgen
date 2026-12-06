@@ -90,9 +90,87 @@ The same applies to the CLI: pass `--version 2`. And to the MCP server: pass
 - v1 and v2 are NOT repaired. Repairing them would rotate every password their
   users already hold. Both defects are pinned by regression tests so they
   cannot be fixed by accident.
+  **Scope correction:** that NUL collision was previously documented as though it
+  applied to the derivation. It does not. `derivePassword` runs 25 rounds whose
+  2nd-25th passes rehash `uri` and `user` separately through `cyrb53`, which
+  destroys the boundary collapse — measured on v2, `generatePassword` collides
+  (both `51pwqqrdzj73z46aqmve3ljd`) while `derivePassword` does not
+  (`24sy1ucg3cw0f5jnb721xk06` vs `2vjg3wtyuhgk7uwtftcn10y6`). The CLI and MCP
+  both call `derivePassword`, so no user path has the collision. The doc
+  overstated the risk and the regression pinned the wrong function; both are
+  corrected and the divergence is now pinned in both directions.
+- **A nullish component is refused instead of coerced.** `resolve()` coerced
+  `uri`/`user`/`secret` with `String(x ?? "")` above the version dispatch, so
+  `secret: null` silently became `""`. The legacy engine built its seed with a
+  bare template literal instead, making it the four characters `"null"` —
+  measured on v1, legacy `3qkxhp5j3r34cra9uw8p4a72hwk30jm1` against this
+  library's `4ekr8h1vo1kasekuc31a397qtq1mzjjh`. Two passwords, both returned
+  without error, on the contract this file's sibling calls byte-frozen. Legacy
+  also *threw* on a nullish `uri`/`user`, so the coercion additionally turned a
+  loud failure into a plausible credential. The derivation now throws a
+  `TypeError` naming the field. Empty strings still derive normally.
 
 ### Security
 
+- **The MCP server no longer opens a listening socket by default.** Transport
+  detection fell through to `http` whenever stdin and stdout were both TTYs —
+  i.e. exactly the case where someone runs the server by hand — and the HTTP
+  bind omitted `host`, which Node treats as every interface. Measured: any local
+  user could reach it (`sudo -u <other> curl` returned HTTP 200) and
+  `Access-Control-Allow-Origin: *` meant any web page the operator visited could
+  drive a password-derivation oracle on the loopback port. It was not reachable
+  off-box (no firewall rule), but the local and browser surfaces were open. The
+  default transport is now `stdio`, a listening socket requires an explicit
+  `--http` or `--sse`, the bind is `127.0.0.1` unless `--host` or
+  `PASSGEN_MCP_HOST` widens it deliberately, and browser-originated requests
+  (anything carrying `Origin`) are refused outright. The request body is capped
+  at 1 MiB, because `scrypt` is synchronous and a large payload is a free
+  denial of service on the event loop (10 MB measured 5.3 s).
+- **Express no longer serves stack traces.** `NODE_ENV` was unset, so the error
+  handler rendered absolute install paths and the dependency layout to an
+  unauthenticated caller on a 413 or a malformed JSON body. It is now set to
+  `production` before Express is constructed.
+- **The master secret can arrive without touching argv.** `/proc/<pid>/cmdline`
+  is mode 444 — measured cross-uid, another user recovered a master passed with
+  `-m` from `ps` while the process ran, whereas `/proc/<pid>/environ` is mode 400
+  and denied. There was no stdin path at all. `--master-stdin` and
+  `--master-file <path>` are added, `PASSGEN_MASTER` is documented as the
+  preferred channel, and passing the master on argv now prints a one-line notice
+  to stderr — gated on `isTTY`, so scripted callers and their output are
+  unchanged.
+- **Secrets are never echoed on a rejection.** `--master=hunter2` was rejected as
+  an unknown option *and* the message echoed the whole token to stderr, and a
+  stray positional master printed itself the same way. Rejected non-option tokens
+  are now redacted by length and the argument's own text never appears.
+- **`--opt=value` is accepted.** Its absence was the most common route a secret
+  took into that error path.
+- **A flag can no longer be eaten as another flag's value.** `passgen -m m -s
+  --symbols -l 32` consumed `--symbols` as the SERVICE NAME and derived a
+  plausible password with symbols disabled, exit 0, no warning — a silent
+  divergence in a tool whose entire contract is "same inputs, same password".
+  An option beginning with `-` is refused as a value unless written as
+  `--opt=-value` or preceded by `--`, which is now also supported.
+- **Malformed input fails with a message, not a stack trace.** `--version abc`
+  reached `assertVersion` unguarded and printed a `RangeError` whose stack
+  contained an absolute install path. `--version` is validated in the parser.
+  Trailing junk in any numeric flag (`-l 16junk`, `--symbol-ratio 50junk`) was
+  silently truncated by `parseInt`; it is now refused. `--generate-master`
+  validates `--word-count` in its own mode — `100000` previously emitted 799,308
+  bytes and `-5` emitted one empty byte with exit 0.
+- **scrypt refuses unservable parameters instead of dying in the allocator.** The
+  power-of-two check used `(N & (N-1))`, which coerces to int32, so
+  `N = 2^32+1` passed validation and then failed inside `new ArrayBuffer`; the
+  check now uses the bit string. `dkLen` had no upper bound and is now capped per
+  RFC 7914 section 2, and a 1 GiB working-set bound refuses the legal-but-
+  unservable parameter region that section 14 requires guarding (N = 2^32 at
+  r = 8 needs a 4 TiB table). The shipped configuration uses 33.5 MB.
+- **The `--entropy` output no longer reports an impossible figure.** The
+  character-distribution estimator reported 785 bits for a 64-character v3
+  password, whose true ceiling is 256 because the password is a deterministic
+  function of one KDF output — and it was printed as advice with a "Very Strong"
+  label. The estimator is frozen API and unchanged; the display now caps at the
+  master's estimate and states when the cap bites (measured: 129 bits,
+  "BOUNDED BY THE MASTER", instead of 754).
 - **Version 3 is now a KEY DERIVATION FUNCTION, not a hash chain. Every v3
   password changed.** v3 previously stretched one SHA3-256 digest into the
   character stream via a 25-round state-mutation chain. A 256-bit digest admits

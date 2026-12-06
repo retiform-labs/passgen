@@ -194,6 +194,37 @@ for (const c of cases) {
 // password. They exist as witnesses for the defect, not as targets. A v3 that
 // fixes them must look DIFFERENT here — that is the point.
 
+test("regression: derivePassword does NOT collide under v2, unlike generatePassword", () => {
+  /* THE FINDING (2026-12-06, adversarial review): the doc at encoding.ts stated
+   * the v2 NUL collision as though it applied to the derivation, and the only
+   * test pinned `generatePassword` — a function NO USER PATH REACHES (the CLI
+   * and MCP both call `derivePassword`). So the documentation overstated a risk
+   * users do not have, and the regression certified a defect on the wrong
+   * function while the real behaviour was unpinned.
+   *
+   * Measured: v2 `generatePassword` collides on ('a\0b','c') vs ('a','b\0c'),
+   * `derivePassword` does not — its 25 rounds rehash uri and user separately
+   * through cyrb53, which destroys the boundary collapse.
+   *
+   * This pins the DIVERGENCE, in both directions, so neither half can drift
+   * silently: if a future change makes derivePassword collide, the doc becomes
+   * wrong the other way and this goes red. */
+  const A = { uri: "a\u0000b", user: "c", secret: "x", lengthOption: 24, version: 2 } as const;
+  const B = { uri: "a", user: "b\u0000c", secret: "x", lengthOption: 24, version: 2 } as const;
+
+  assert.equal(
+    generatePassword(A),
+    generatePassword(B),
+    "generatePassword SHOULD still collide at the seed layer — that is the frozen defect",
+  );
+  assert.notEqual(
+    derivePassword(A),
+    derivePassword(B),
+    "derivePassword must NOT collide: its 25 rounds rehash uri/user separately, " +
+      "so the seed-layer collapse does not survive to the password",
+  );
+});
+
 test("regression: generatePassword is NUL-collidable under v2 (FROZEN DEFECT, not a target)", () => {
   const a = generatePassword({
     uri: "a\u0000b",
