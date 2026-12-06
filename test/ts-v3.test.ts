@@ -443,22 +443,23 @@ test("digest: a lone surrogate in context is digested without throwing", () => {
   assert.equal(a.length, 64, "a lone surrogate must not break the digest");
   assert.equal(a, again, "digestion is deterministic on a lone surrogate");
 
-  // ⚠️ MEASURED RESIDUAL, deliberately asserted as an INEQUALITY because that
-  // is what the code does — not because it is correct. The v3 DERIVATION maps
-  // a lone surrogate to U+FFFD (utf8() encodes both as EF BF BD), so
-  // derivePassword() returns the SAME password for "\uD800" and "\uFFFD" in
-  // `context`. The DIGEST does not: JSON.stringify escapes a lone surrogate as
-  // "\ud800" while U+FFFD is emitted literally, so the two hash differently.
-  // That is the digest reporting a difference the password does not have —
-  // the exact mirror of the bug this section fixed. Pinned here so the
-  // asymmetry is visible rather than re-derived as a fresh discovery; fixing
-  // it means normalizing the digest payload the way buildSeedBytes() does,
-  // which is a separate decision with its own digest-value change.
+  // ✅ FIXED 2026-12-06. This used to assert an INEQUALITY, because
+  // JSON.stringify escapes a lone surrogate as "\ud800" while emitting U+FFFD
+  // literally — so the digest split what the derivation collapsed. That is the
+  // digest reporting a difference the password does not have, the mirror of the
+  // bug this file exists to prevent.
+  //
+  // buildAuditDigest now routes every string field through canonicalField()
+  // (lone surrogate → U+FFFD, then NFC), the same byte transform
+  // buildSeedBytes() already applied. Two inputs that derive the same password
+  // now digest the same way. The equality below is the assertion the
+  // inequality was standing in for; the derivation half is unchanged and
+  // remains the reason the digest must agree.
   const replacement = buildAuditDigest({ ...DIGEST_BASE, context: "\uFFFD" });
-  assert.notEqual(a, replacement, "known asymmetry: digest splits what the derivation collapses");
+  assert.equal(a, replacement, "same password must mean same digest");
   assert.equal(
     derivePassword({ ...DIGEST_BASE, context: lone }),
     derivePassword({ ...DIGEST_BASE, context: "\uFFFD" }),
-    "…and here is the other half of that asymmetry, demonstrated",
+    "and the reason the digests must match: the passwords already do",
   );
 });

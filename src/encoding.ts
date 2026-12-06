@@ -57,8 +57,9 @@ export const DEFAULT_VERSION: Version = 3;
  * Normalize a component to Unicode NFC.
  *
  * `String.prototype.normalize` is ES2015 and available in every runtime this
- * library targets (Node 20+, every current browser, and the web target built
- * from this file). No hand-rolled normalizer is warranted: a correct one is a
+ * library targets (Node 20+ and, since the derivation is isomorphic, any
+ * runtime with `String.prototype.normalize`). No hand-rolled normalizer is
+ * warranted: a correct one is a
  * multi-megabyte Unicode table, and a partially correct one is worse than none
  * because it fails on exactly the rare inputs nobody tests.
  *
@@ -67,6 +68,92 @@ export const DEFAULT_VERSION: Version = 3;
  */
 export function nfc(s: unknown): string {
   return String(s ?? "").normalize("NFC");
+}
+
+/**
+ * Replace every LONE surrogate with U+FFFD, leaving well-formed pairs intact.
+ *
+ * A lone surrogate (an unpaired high 0xD800-0xDBFF or low 0xDC00-0xDFFF) is not
+ * a character; it is a UTF-16 code unit that no UTF-8 encoder can represent.
+ * `utf8()` maps it to `EF BF BD` — the exact three bytes U+FFFD produces — so
+ * two inputs that differ only in that way derive the SAME password.
+ *
+ * `normalize("NFC")` returns a lone surrogate UNCHANGED (measured), so NFC alone
+ * cannot close that gap. This must run BEFORE it.
+ *
+ * Mirrors `Nfc.kt`'s segmentation: well-formed runs are copied through, orphans
+ * become U+FFFD. The Kotlin side must produce the same string for the same
+ * input, and the digest payload is where that is asserted.
+ *
+ * @param s - Raw string, possibly containing unpaired surrogates.
+ * @returns `s` with every lone surrogate replaced by U+FFFD.
+ */
+export function replaceLoneSurrogates(s: string): string {
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    const hi = s.charCodeAt(i);
+    if (hi >= 0xd800 && hi <= 0xdbff) {
+      const lo = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (lo >= 0xdc00 && lo <= 0xdfff) {
+        out += s[i] + s[i + 1];
+        i += 2;
+        continue;
+      }
+      out += "\uFFFD";
+      i++;
+      continue;
+    }
+    if (hi >= 0xdc00 && hi <= 0xdfff) {
+      out += "\uFFFD";
+      i++;
+      continue;
+    }
+    out += s[i];
+    i++;
+  }
+  return out;
+}
+
+/**
+ * Canonicalize one AUDIT-DIGEST payload field.
+ *
+ * A derived password is a function of `utf8(nfc(s))`. A lone surrogate and
+ * U+FFFD encode to the same three bytes, so they derive the same password —
+ * but `JSON.stringify` escapes the former as the six ASCII characters `\ud800`
+ * and emits the latter literally, so the two would DIGEST differently. That is
+ * the digest reporting a difference the derivation does not have.
+ *
+ * Collapsing first makes "same password" and "same digest" agree. Applied to
+ * EVERY string field in the payload through this one function, so it cannot be
+ * done to some and forgotten on the others.
+ *
+ * @param s - A payload field value, already stringified.
+ * @returns The canonical form used for hashing.
+ */
+export function canonicalField(s: string): string {
+  return nfc(replaceLoneSurrogates(s));
+}
+
+/**
+ * The version-scoped view of a typed `context`.
+ *
+ * v1 and v2 are frozen encodings that cannot consume a third namespace axis;
+ * v3 reads it, and there absent and empty are the same state, so an empty
+ * field becomes `null` for one canonical representation.
+ *
+ * Withholding — rather than passing and warning — is what makes every surface
+ * agree. The digest hashes `context` on every version, so a v2 call that passed
+ * it would report a parameter difference the derivation does not have.
+ *
+ * Mirrors the app's `effectiveContext` (`PassgenScreen.kt:676`).
+ *
+ * @param typed - What the user supplied.
+ * @param version - The resolved derivation version.
+ * @returns `null` unless `version` is 3 and `typed` is non-empty.
+ */
+export function effectiveContext(typed: string, version: number): string | null {
+  return version === 3 && typed !== "" ? typed : null;
 }
 
 /**

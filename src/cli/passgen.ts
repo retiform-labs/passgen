@@ -38,6 +38,7 @@ import {
   DEFAULT_EMOJI_RATIO,
   DEFAULT_SYMBOL_RATIO,
   DEFAULT_VERSION,
+  effectiveContext,
   DEFAULT_WORD_LENGTH,
   MAX_WORD_LENGTH,
   MIN_WORD_LENGTH,
@@ -376,13 +377,21 @@ export function main(argv: string[]): void {
    * footgun this closes: the user set a context, saw no error, and received a
    * password that any context-less tool reproduces exactly.
    *
+   * WITHHELD, not merely warned about. The audit digest hashes `context` on
+   * every version, so passing it to a v2 derivation made the digest report a
+   * difference the derivation does not have — a v2 call with and without a
+   * context derived the same password and printed different digests. The app
+   * never had that bug because it withholds (`effectiveContext`), and this is
+   * the CLI being brought into line rather than the app being changed.
+   *
    * Warn, never error. The invocation is legal and the password it yields is
    * the one those parameters actually describe; inventing a failure would be
    * the over-correction. */
+  const effectiveContextValue = effectiveContext(cli.context, cli.version);
   if (
     cli.context !== "" &&
     (cli.mode === "seed-phrase" ||
-      (cli.mode === "password" && cli.version !== 3))
+      (cli.mode === "password" && effectiveContextValue === null))
   ) {
     const why =
       cli.mode === "seed-phrase"
@@ -515,7 +524,7 @@ export function main(argv: string[]): void {
         symbolRatio: cli.symbolRatio,
         emojiRatio: cli.emojiRatio,
         version: cli.version,
-        context: cli.context,
+        context: effectiveContextValue ?? undefined,
       });
 
       if (cli.showEntropy) {
@@ -543,7 +552,7 @@ export function main(argv: string[]): void {
           symbolRatio: cli.symbolRatio,
           emojiRatio: cli.emojiRatio,
           version: cli.version,
-          context: cli.context,
+          context: effectiveContextValue ?? undefined,
         });
         console.log(`# Password: ${password}`);
         console.log(`# Audit digest: ${digest.slice(0, 32)}…`);

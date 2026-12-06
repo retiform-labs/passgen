@@ -31,6 +31,7 @@
 import { sha3Hex } from "./hash.ts";
 import {
   buildSeedBytes,
+  canonicalField,
   resolveVersion,
   DEFAULT_VERSION,
   type Version,
@@ -372,8 +373,28 @@ export function buildAuditDigest(opts: DeriveOptions): string {
   const r = resolve(opts);
   return sha3Hex(
     JSON.stringify({
-      uri: r.uri,
-      user: r.user,
+      // Every STRING field goes through canonicalField: lone surrogate ->
+      // U+FFFD, then NFC — the same byte transform buildSeedBytes applies. Two
+      // inputs that derive the SAME password can no longer produce different
+      // digests, which is how the split got in (JSON.stringify escapes a lone
+      // surrogate as `\ud800` and emits U+FFFD literally).
+      //
+      // ⚠️ KNOWN OVER-COLLAPSE ON `uri` / `user` (2026-12-06, awaiting a
+      // ruling). The rationale is exactly right for `context`, where the
+      // derivation collapses too. It is TOO STRONG for `uri` and `user` on v3:
+      // round 1 hashes identical bytes, but rounds 2..24 run `cyrb53` over the
+      // JS string per UTF-16 code unit, so 0xD800 and 0xFFFD DERIVE DIFFERENT
+      // PASSWORDS while this function now reports the same digest. That is the
+      // failure the KDoc above forbids — a digest that says "identical
+      // parameters" for two calls that are not.
+      //
+      // Measured, not argued: buildAuditDigest({uri:"\uD800"}) ===
+      // buildAuditDigest({uri:"\uFFFD"}) is TRUE, while the two derivePassword
+      // calls differ. A version-aware transform (canonicalize only where the
+      // derivation also collapses) would close both; it is a value change that
+      // needs the owner's word, so it is NOT applied here.
+      uri: canonicalField(r.uri),
+      user: canonicalField(r.user),
       lengthOption: r.lengthOption,
       useSymbols: r.useSymbols,
       useCapitalLetters: r.useCapitalLetters,
@@ -383,7 +404,7 @@ export function buildAuditDigest(opts: DeriveOptions): string {
       version: r.version,
       // v3's third namespace axis. Omitting it collapses two
       // different derivations onto one digest — see the KDoc above.
-      context: r.context,
+      context: canonicalField(r.context),
     }),
   );
 }
@@ -419,8 +440,6 @@ export interface EmojiSetMeta {
   readonly id: EmojiSetId;
   /** Declared slot count. */
   readonly size: number;
-  /** Declared bits per symbol (from the DEME spec label). */
-  readonly labelBits: number;
   /**
    * MEASURED bits per symbol, i.e. Shannon entropy of the slot distribution.
    * This is the honest figure and it disagrees with `labelBits` for 1024/2048.
@@ -438,6 +457,19 @@ export interface EmojiSetMeta {
  * symbols, and both therefore deliver 9.2598 bits/symbol rather than the
  * labelled 10 and 11. At 12 symbols that is 111.12 bits, not 120 or 132.
  *
+ * It reports the MEASURED figure only, and cannot report the declared label:
+ * `symbols` is an arbitrary table, so the label of the canonical set with the
+ * same `id` would describe a different pool. This used to return a placeholder
+ * `labelBits: 0` with a comment claiming nothing called it — both untrue, and
+ * the placeholder was read by nobody anyway. The label lives on
+ * `EMOJI_SETS[id].labelBits` (`emoji.ts`, the frozen DEME table), which is
+ * where a caller who wants it should read it.
+ *
+ * The callers are the CLI's `emoji-sets` command (`src/cli/passgen.ts`, which
+ * prints this measurement against the label it reads from `EMOJI_SETS`) and
+ * the adversarial suite, which feeds it synthetic skews.
+ *
+ * @param id - Set identifier the table claims to be.
  * @param symbols - The slot array (may contain duplicates).
  * @returns Metadata including the measured entropy.
  */
@@ -455,12 +487,6 @@ export function measureEmojiSet(
   return {
     id,
     size: symbols.length,
-    // PLACEHOLDER, deliberately zero: the declared label lives in emoji.ts's
-    // frozen LABEL_BITS table, which this function cannot reach without an
-    // import cycle. Nothing in the package calls this function today; the
-    // shipped metadata comes from emoji.ts's own buildSet. If you start
-    // calling this, fill labelBits yourself or you will report a label of 0.
-    labelBits: 0,
     measuredBitsPerSymbol: h,
     distinct: counts.size,
   };

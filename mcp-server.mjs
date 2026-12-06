@@ -53,6 +53,7 @@ import {
   DEFAULT_WORD_LENGTH,
   DEFAULT_SYMBOL_RATIO,
   DEFAULT_VERSION,
+  effectiveContext,
 } from './dist/index.js'
 
 // Node-only features. Deliberately outside the isomorphic surface because they
@@ -136,7 +137,11 @@ const tools = [
           symbolRatio: symbolRatio / 100,
           emojiRatio: emojiRatio / 100,
           version,
-          context,
+          /* WITHHELD on v1/v2, mirroring the app's `effectiveContext` and the
+           * CLI. Passing it derives nothing different but WOULD change an
+           * audit digest computed over the same options, reporting a parameter
+           * difference that does not exist. */
+          context: effectiveContext(context, version) ?? undefined,
         })
         /* A v1/v2 call cannot consume `context`. Returning the password alone
          * would let a caller believe a context took part in a derivation that
@@ -240,7 +245,10 @@ const tools = [
         symbolRatio: params.symbolRatio / 100,
         emojiRatio: params.emojiRatio / 100,
         version: params.version,
-        context: params.context,
+        /* Same rule as `generate_password`: a v1/v2 digest must not hash a
+         * context those versions cannot consume, or it reports a difference
+         * the derivation does not have. */
+        context: effectiveContext(params.context ?? '', params.version) ?? undefined,
       })
       return { content: [{ type: 'text', text: `Audit digest: ${digest}\nCompare this with another device using identical parameters. If the digest matches, every byte of input matches (except master secret, by design).` }] }
     },

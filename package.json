@@ -10,7 +10,6 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "build:web": "tsc -p web/tsconfig.json && node web/build.mjs",
     "pretest": "npm run build",
     "test": "node --test test/*.test.js test/*.test.ts",
     "test:core": "node --test test/passgen.test.js",

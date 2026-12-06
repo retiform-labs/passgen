@@ -1,8 +1,17 @@
 # Passgen 0.4.0 — TypeScript supersede, KMP app, web target
 
-Status: PLAN. P0 (conformance corpus) shipped at `bc17ef7`. Everything else
-unbuilt. Decisions below were made under Commander's Intent; §4.2 records a
-ruling by Freeman that overrides my earlier position.
+Status: PLAN. P0 (conformance corpus) shipped at `bc17ef7`. P1 (TypeScript
+supersede) and P3a/P3b (the KMP app) shipped. Decisions below were made under
+Commander's Intent; §4.2 records a ruling by Freeman that overrides my earlier
+position.
+
+⚠️ **THE WEB TARGET (P2) IS WITHDRAWN** — Freeman's ruling, 2026-12-06:
+*"drop the ts web site, you'll have the KMP one in no time."* `web/` and
+`test/ts-web.test.ts` are DELETED, and the `build:web` script is gone. §4.6 and
+the P2 checklist below are kept verbatim as the reasoning that produced a
+working artifact, not as work still owed. The KMP app is the delivery surface;
+a browser delivery, if it returns, will be a Compose/Wasm build of the port
+rather than a second hand-written consumer of the TS.
 
 ## 1. Goal / definition of done
 
@@ -20,7 +29,8 @@ Done verifiably means all of:
   CLI for the same inputs and version.
 - Linux and Windows desktop artifacts build in CI; Windows builds on a real
   Windows runner, not under emulation.
-- The web target is one self-contained HTML file that works offline.
+- ~~The web target is one self-contained HTML file that works offline.~~
+  **WITHDRAWN 2026-12-06** — see the status note above.
 - `npm test` green; the completion-gate run and its findings discharged or
   named.
 
@@ -334,11 +344,15 @@ we do not control. Three regression tests pin current defects.
       max length, emoji at every position, malformed options) · regression
       (the three pinned defects) · the conformance corpus.
 
-### P2 — Web target
-- [ ] Static HTML + the P1 TypeScript, all inlined into one file.
-- [ ] No third-party script tags; SHA3 bundled, not fetched.
-- [ ] Verified to run from `file://` with the network disabled.
-- [ ] Reproducible-build hash published in the README.
+### P2 — Web target — ⛔ WITHDRAWN 2026-12-06, SHIPPED THEN DELETED
+**All four boxes were ticked before this was withdrawn; the artifact was real.**
+It was removed by Freeman's ruling because the KMP app supersedes it. The
+checklist is kept so a future reader can see what the build actually delivered
+rather than inferring it never happened.
+- [x] Static HTML + the P1 TypeScript, all inlined into one file.
+- [x] No third-party script tags; SHA3 bundled, not fetched.
+- [x] Verified to run from `file://` with the network disabled.
+- [x] Reproducible-build hash published in the README.
 
 ### P3 — KMP app
 - [ ] **Settle one build question first:** confirm `androidTarget()`
