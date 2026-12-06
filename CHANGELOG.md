@@ -93,6 +93,35 @@ The same applies to the CLI: pass `--version 2`. And to the MCP server: pass
 
 ### Security
 
+- **Version 3 is now a KEY DERIVATION FUNCTION, not a hash chain. Every v3
+  password changed.** v3 previously stretched one SHA3-256 digest into the
+  character stream via a 25-round state-mutation chain. A 256-bit digest admits
+  at most ~49 base36 characters of entropy, so every character past 49 was a
+  deterministic function of the first 49 — a 128-character password carried
+  exactly the entropy of a 49-character one. v3 now derives its byte stream with
+  **scrypt (`N = 2^15, r = 8, p = 1`)** over the same seed, and consumes as many
+  bytes as the selection needs. The entropy ceiling is gone.
+
+  **This rotated nothing in practice.** `0.4.0` had never been published — the
+  registry's `latest` was `0.3.6` throughout — so no user held a v3 password.
+  Versions 1 and 2 are **unaffected and remain frozen byte-exact**.
+
+  scrypt is OWASP's **second** recommendation; the first is Argon2id. It was not
+  chosen for strength. No pure-Kotlin Argon2 exists for Kotlin Multiplatform's
+  `commonMain`, so Argon2id would need an `expect`/`actual` split — three
+  independent implementations of the one algorithm whose whole value is agreeing
+  byte for byte. Full reasoning, and a performance claim we published and then
+  falsified, are in `SECURITY.md`.
+
+- **v3 advertised NFD/NFC immunity and did not deliver it.** The seed normalizes
+  each field to NFC, but the 25-round chain above re-entered the *raw* `uri` and
+  `user` through `cyrb53` on every round after the first, which iterates UTF-16
+  code units. macOS emits NFD and Android emits NFC, so the same passphrase typed
+  on a phone and on a Mac derived **different passwords**. Removing the chain
+  makes the seed's normalization the last word: NFD and NFC now derive the same
+  v3 password. Versions 1 and 2 still differ — that is their frozen behaviour,
+  not a bug we can fix without rotating them.
+
 - **`check_master_breach` reported CLEAN for every input, including genuinely
   breached secrets.** The breach lookup returned `{ found, count }` while the
   MCP tool read `result.breached`. `undefined` is falsy, so every lookup took
