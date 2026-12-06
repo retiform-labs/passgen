@@ -1,0 +1,472 @@
+#!/usr/bin/env node
+/**
+ * passgen — the command-line interface.
+ *
+ * This file is the ONLY place in the package that touches the filesystem or the
+ * network. Everything it derives comes from `../index.ts`, which is the same
+ * code the browser bundle and the MCP server run. The Node-only extras
+ * (Diceware, the breach lookup) live in `../node/` and are deliberately absent
+ * from the isomorphic surface.
+ *
+ * ⚠️ WHY IT LIVES IN `src/cli/` AND NOT `bin/`: the repo has one tsconfig with
+ * `rootDir: "src"` and an include covering only the src tree. A file at bin/passgen.ts
+ * is outside BOTH, so `tsc` neither compiles it nor errors about it — it simply
+ * produces nothing, and the published `bin` would point at a file that does not
+ * exist. Measured, not assumed. Moving it here costs the `bin/` directory name
+ * and buys a build that actually works.
+ */
+
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+import {
+  BIP39_CONFIG,
+  EMOJI_SETS,
+  analyzeMasterStrength,
+  buildAuditDigest,
+  classifyStrength,
+  derivePassword,
+  estimateEmojiPhraseEntropy,
+  estimateMasterEntropy,
+  estimatePasswordEntropy,
+  formatCrackTime,
+  generateEmojiPhrase,
+  generateSeedPhrase,
+  validateMnemonic,
+  DEFAULT_EMOJI_RATIO,
+  DEFAULT_SYMBOL_RATIO,
+  DEFAULT_VERSION,
+  DEFAULT_WORD_LENGTH,
+  MAX_WORD_LENGTH,
+  MIN_WORD_LENGTH,
+} from "../index.ts";
+
+import {
+  generateDicewareMaster,
+  loadDicewareWordlist,
+} from "../node/diceware.ts";
+
+/** Which mode the flags selected. The first mode flag on the command line wins. */
+type Mode =
+  | "password"
+  | "seed-phrase"
+  | "emoji-phrase"
+  | "validate"
+  | "list"
+  | "generate-master"
+  | "check-master"
+  | "wordlist";
+
+/** Fully-parsed command line. Field-for-field the 0.3.6 shape. */
+interface CliOptions {
+  service: string;
+  identity: string;
+  master: string;
+  length: number;
+  symbols: boolean;
+  caps: boolean;
+  emoji: boolean;
+  symbolRatio: number;
+  emojiRatio: number;
+  version: number;
+  showEntropy: boolean;
+  showAudit: boolean;
+  mode: Mode;
+  wordCount: number;
+  symbolCount: number;
+  validatePhrase: string | null;
+}
+
+/** Word counts BIP-39 permits. */
+const VALID_SEED_COUNTS = [12, 15, 18, 21, 24];
+
+/** Modes that do not require a master secret. */
+const MASTER_OPTIONAL: readonly Mode[] = [
+  "validate",
+  "list",
+  "generate-master",
+  "check-master",
+  "wordlist",
+];
+
+/**
+ * Print the usage summary to stdout and return.
+ *
+ * Kept as a plain function rather than inline text so `--help` and the unknown
+ * option path can share it. The caller decides whether to exit.
+ */
+function showHelp(): void {
+  console.log(`
+Passgen — Stateless Deterministic Passphrase Generator
+Usage: passgen [options]
+
+Password Mode (default):
+  -s, --service <name>     Service/URI (default: "service")
+  -i, --identity <name>    User identity (default: "user")
+  -m, --master <secret>    Master secret / brain-wallet seed
+  -l, --length <n>         Password length [16–128] (default: 64)
+  -S, --symbols            Include symbols
+  -C, --caps               Include capitalized letters
+  -E, --emoji              Include emoji (not recommended for most services)
+  --symbol-ratio <n>       Symbol replacement ratio % [0–100] (default: 32)
+  --emoji-ratio <n>        Emoji replacement ratio % [0–100] (default: 24)
+  --version <n>            Derivation version [1|2|3] (default: 3)
+
+Seed Phrase Mode:
+  --seed-phrase            Generate a BIP-39 compliant mnemonic
+  --word-count <n>         Word count [12|15|18|21|24] (default: 24)
+  --validate <phrase>      Validate a BIP-39 mnemonic phrase
+
+Emoji Phrase Mode:
+  --emoji-phrase           Generate an emoji mnemonic phrase
+  --symbol-count <n>       How many emoji symbols [1–64] (default: 12)
+  --list-emoji-set         Show the Emoji Alphabet categories
+
+Master Quality & Diceware:
+  --generate-master        Generate a Diceware master passphrase
+  --check-master <secret>  Analyze master password strength
+  --wordlist               Show Diceware wordlist info
+
+Info & Audit:
+  --entropy                Show entropy estimates
+  --audit                  Show derivation audit digest
+  -h, --help               Show this help
+
+Master secret may also be set via PASSGEN_MASTER env var.
+
+Modes are mutually exclusive — the first mode flag wins.
+
+⚠️  Version 3 is the default. A call that omits --version derives a DIFFERENT
+    password than 0.3.x did (which defaulted to 2). Pass --version 2 to keep
+    your existing passwords.
+`);
+}
+
+/**
+ * Parse `process.argv` into a fully-populated options object.
+ *
+ * Unknown options and out-of-range values exit the process rather than
+ * returning, matching 0.3.6 exactly — a script that mis-invokes the CLI must
+ * fail loudly, never silently derive something unexpected.
+ *
+ * @param argv - The full argv array (node path included), so the scan starts at 2.
+ * @returns The parsed options.
+ */
+function parseArgs(argv: string[]): CliOptions {
+  const opts: CliOptions = {
+    service: "service",
+    identity: "user",
+    master: process.env.PASSGEN_MASTER ?? "",
+    length: DEFAULT_WORD_LENGTH,
+    symbols: false,
+    caps: false,
+    emoji: false,
+    symbolRatio: DEFAULT_SYMBOL_RATIO / 100,
+    emojiRatio: DEFAULT_EMOJI_RATIO / 100,
+    version: DEFAULT_VERSION,
+    showEntropy: false,
+    showAudit: false,
+    mode: "password",
+    wordCount: 24,
+    symbolCount: 12,
+    validatePhrase: null,
+  };
+
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    // Every value-taking flag advances i; `?? ""` keeps the type honest when a
+    // flag is the last token and no value follows.
+    const next = (): string => argv[++i] ?? "";
+    switch (arg) {
+      case "-s":
+      case "--service":
+        opts.service = next();
+        break;
+      case "-i":
+      case "--identity":
+        opts.identity = next();
+        break;
+      case "-m":
+      case "--master":
+        opts.master = next();
+        break;
+      case "-l":
+      case "--length":
+        opts.length = parseInt(next(), 10);
+        break;
+      case "-S":
+      case "--symbols":
+        opts.symbols = true;
+        break;
+      case "-C":
+      case "--caps":
+        opts.caps = true;
+        break;
+      case "-E":
+      case "--emoji":
+        opts.emoji = true;
+        break;
+      case "--symbol-ratio":
+        opts.symbolRatio = parseInt(next(), 10) / 100;
+        break;
+      case "--emoji-ratio":
+        opts.emojiRatio = parseInt(next(), 10) / 100;
+        break;
+      case "--version":
+        opts.version = parseInt(next(), 10);
+        break;
+      case "--seed-phrase":
+        opts.mode = "seed-phrase";
+        break;
+      case "--emoji-phrase":
+        opts.mode = "emoji-phrase";
+        break;
+      case "--word-count":
+        opts.wordCount = parseInt(next(), 10);
+        break;
+      case "--symbol-count":
+        opts.symbolCount = parseInt(next(), 10);
+        break;
+      case "--validate":
+        opts.mode = "validate";
+        opts.validatePhrase = next();
+        break;
+      case "--list-emoji-set":
+        opts.mode = "list";
+        break;
+      case "--entropy":
+        opts.showEntropy = true;
+        break;
+      case "--audit":
+        opts.showAudit = true;
+        break;
+      case "--generate-master":
+        opts.mode = "generate-master";
+        break;
+      case "--check-master":
+        opts.mode = "check-master";
+        opts.master = next();
+        break;
+      case "--wordlist":
+        opts.mode = "wordlist";
+        break;
+      case "-h":
+      case "--help":
+        showHelp();
+        process.exit(0);
+        break;
+      default:
+        console.error(`Unknown option: ${arg}`);
+        process.exit(1);
+    }
+  }
+
+  // Clamp the password length, per 0.3.6: NaN and out-of-range both collapse to
+  // a legal value rather than erroring.
+  if (opts.mode === "password" && Number.isNaN(opts.length)) {
+    opts.length = MIN_WORD_LENGTH;
+  }
+  if (opts.mode === "password" && opts.length < MIN_WORD_LENGTH) {
+    opts.length = MIN_WORD_LENGTH;
+  }
+  if (opts.mode === "password" && opts.length > MAX_WORD_LENGTH) {
+    opts.length = MAX_WORD_LENGTH;
+  }
+
+  if (opts.mode === "seed-phrase" && !VALID_SEED_COUNTS.includes(opts.wordCount)) {
+    console.error(`Error: --word-count must be one of: ${VALID_SEED_COUNTS.join(", ")}`);
+    process.exit(1);
+  }
+
+  if (opts.mode === "emoji-phrase") {
+    if (Number.isNaN(opts.symbolCount) || opts.symbolCount < 1 || opts.symbolCount > 64) {
+      console.error("Error: --symbol-count must be between 1 and 64");
+      process.exit(1);
+    }
+  }
+
+  opts.symbolRatio = Math.max(0, Math.min(1, opts.symbolRatio));
+  opts.emojiRatio = Math.max(0, Math.min(1, opts.emojiRatio));
+
+  if (!opts.master && !MASTER_OPTIONAL.includes(opts.mode)) {
+    console.error("Error: --master required or set PASSGEN_MASTER env var");
+    process.exit(1);
+  }
+
+  return opts;
+}
+
+/**
+ * Print every canonical emoji symbol set with its size, bit width and a sample.
+ */
+function showEmojiSet(): void {
+  console.log("The Emoji Alphabet — Canonical Symbol Sets (DEME Draft 00)");
+  console.log("");
+  for (const [setId, set] of Object.entries(EMOJI_SETS)) {
+    console.log(`  ${setId}: ${set.size} symbols (${set.labelBits} bits each)`);
+    const sample = set.symbols.slice(0, 16).join(" ");
+    const ellipsis = set.symbols.length > 16 ? " ..." : "";
+    console.log(`    ${sample}${ellipsis}`);
+  }
+  console.log("");
+  console.log("  Usage:");
+  console.log("    passgen emoji-phrase --symbol-count <n>");
+  console.log("");
+  console.log("  Design principles:");
+  console.log("    • Single Unicode codepoint only (no ZWJ sequences)");
+  console.log("    • No skin-tone modifiers");
+  console.log("    • No flag/country-code sequences");
+  console.log("    • Bit-precise encoding: no truncation waste");
+}
+
+/**
+ * CLI entry point: parse the command line and dispatch to one generator.
+ *
+ * @param argv - The full `process.argv`.
+ */
+export function main(argv: string[]): void {
+  const cli = parseArgs(argv);
+
+  switch (cli.mode) {
+    case "seed-phrase": {
+      const phrase = generateSeedPhrase(cli.master, cli.wordCount);
+      console.log(phrase);
+      if (cli.showEntropy) {
+        const bits = estimateMasterEntropy(cli.master);
+        console.log(`# Master entropy: ~${bits} bits (${classifyStrength(bits)})`);
+        const cfg = BIP39_CONFIG[cli.wordCount];
+        console.log(
+          `# Phrase words: ${cli.wordCount} (${cfg?.entropyBits} bits + ${cfg?.checksumBits} checksum)`,
+        );
+      }
+      break;
+    }
+
+    case "emoji-phrase": {
+      const phrase = generateEmojiPhrase(cli.master, cli.symbolCount);
+      console.log(phrase);
+      if (cli.showEntropy) {
+        const bits = estimateEmojiPhraseEntropy(cli.symbolCount);
+        const set = EMOJI_SETS["emoji-1024"];
+        console.log(
+          `# Symbols: ${cli.symbolCount}  |  Entropy: ~${bits} bits  |  Set size: ${set.size} (emoji-1024)`,
+        );
+      }
+      break;
+    }
+
+    case "validate": {
+      const isValid = validateMnemonic(cli.validatePhrase ?? "");
+      console.log(isValid ? "✅ Valid BIP-39 mnemonic" : "❌ Invalid BIP-39 mnemonic");
+      process.exit(isValid ? 0 : 1);
+      break;
+    }
+
+    case "list":
+      showEmojiSet();
+      break;
+
+    case "generate-master": {
+      // ⚠️ PRESERVED AS-IS: `wordCount` defaults to 24 on this object, so a bare
+      // `--generate-master` yields 24 words (~310 bits), not the 8 the MCP tool
+      // uses. That is 0.3.6 behaviour and changing it would change output.
+      const res = generateDicewareMaster(cli.wordCount || 8);
+      console.log(res.phrase);
+      if (cli.showEntropy) {
+        console.error(` _entropy: ${res.entropyBits} bits (${res.strengthClass})`);
+      }
+      break;
+    }
+
+    case "check-master": {
+      const report = analyzeMasterStrength(cli.master);
+      console.log(`Strength: ${report.strengthClass}`);
+      console.log(`Shannon entropy: ${report.shannonBits} bits`);
+      console.log(`Pattern-adjusted: ${report.patternAdjustedBits} bits`);
+      console.log(
+        `Estimated crack time: ${formatCrackTime(report.estimatedCrackTimeSeconds)}`,
+      );
+      if (report.warnings.length) {
+        console.log("\nWarnings:");
+        report.warnings.forEach((w) => console.log(`  • ${w}`));
+      }
+      if (report.patternsDetected.length) {
+        console.log("\nPatterns detected:");
+        report.patternsDetected.forEach((p) => console.log(`  • ${p.type} (${p.severity})`));
+      }
+      console.log(`\nRecommendation: ${report.recommendedAction}`);
+      break;
+    }
+
+    case "wordlist": {
+      const list = loadDicewareWordlist();
+      console.log(`EFF Large Wordlist: ${list.length} words loaded`);
+      console.log(`First 5: ${list.slice(0, 5).join(", ")}`);
+      break;
+    }
+
+    case "password":
+    default: {
+      const password = derivePassword({
+        uri: cli.service,
+        user: cli.identity,
+        secret: cli.master,
+        useSymbols: cli.symbols,
+        useCapitalLetters: cli.caps,
+        useEmoji: cli.emoji,
+        lengthOption: cli.length,
+        symbolRatio: cli.symbolRatio,
+        emojiRatio: cli.emojiRatio,
+        version: cli.version,
+      });
+
+      if (cli.showEntropy) {
+        const masterBits = estimateMasterEntropy(cli.master);
+        const passBits = estimatePasswordEntropy(password);
+        console.log(`# Password: ${password}`);
+        console.log(
+          `# Master entropy estimate: ~${masterBits} bits (${classifyStrength(masterBits)})`,
+        );
+        console.log(`# Password entropy estimate: ~${passBits} bits`);
+      } else if (cli.showAudit) {
+        const digest = buildAuditDigest({
+          uri: cli.service,
+          user: cli.identity,
+          lengthOption: cli.length,
+          useSymbols: cli.symbols,
+          useCapitalLetters: cli.caps,
+          useEmoji: cli.emoji,
+          symbolRatio: cli.symbolRatio,
+          emojiRatio: cli.emojiRatio,
+          version: cli.version,
+        });
+        console.log(`# Password: ${password}`);
+        console.log(`# Audit digest: ${digest.slice(0, 32)}…`);
+      } else {
+        console.log(password);
+      }
+    }
+  }
+}
+
+/**
+ * True when this module is the process entry point.
+ *
+ * `process.argv[1]` is resolved through `realpathSync` BEFORE comparing, which
+ * is what makes the npm `bin` symlink case work: npm creates
+ * `node_modules/.bin/passgen` as a symlink, so argv[1] is the SYMLINK path while
+ * `import.meta.url` is the REAL file. Comparing them unresolved is always false,
+ * and the CLI then exits 0 having done nothing — the silent-no-op failure.
+ */
+const isMain = ((): boolean => {
+  if (!process.argv[1]) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
+  main(process.argv);
+}

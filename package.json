@@ -1,18 +1,21 @@
 {
   "name": "@retiform/passgen",
   "type": "module",
-  "version": "0.3.6",
+  "version": "0.4.0",
   "description": "Stateless deterministic passphrase generator",
-  "main": "passgen.js",
+  "main": "./dist/index.js",
   "bin": {
-    "passgen": "./passgen.js",
+    "passgen": "./dist/cli/passgen.js",
     "passgen-mcp": "./mcp-server.mjs"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "pretest": "npm run build",
     "test": "node --test test/*.test.js test/*.test.ts",
     "test:core": "node --test test/passgen.test.js",
     "test:phase2": "node --test test/phase2.test.js",
     "test:mcp": "node --test test/mcp-server.test.js",
+    "prepublishOnly": "npm run build && npm test",
     "mcp": "node mcp-server.mjs --stdio"
   },
   "keywords": [
@@ -27,25 +30,27 @@
   "author": "Guan <guan@retiform.dev>",
   "license": "MIT",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=20.19.0"
   },
   "dependencies": {
     "@retiform/mcp-ai": "^1.9.1",
     "zod": "^3.22.0"
   },
   "files": [
-    "passgen.js",
+    "dist/",
     "mcp-server.mjs",
-    "bip39-wordlist.json",
     "eff_large_wordlist.txt",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md",
-    "package.json"
+    "CHANGELOG.md"
   ],
   "exports": {
-    ".": "./passgen.js",
-    "./mcp": "./mcp-server.mjs"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./mcp": "./mcp-server.mjs",
+    "./package.json": "./package.json"
   },
   "repository": {
     "type": "git",
@@ -57,14 +62,17 @@
   "homepage": "https://retiform.dev",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/node": "^22.0.0",
     "eslint": "^10.9.0",
     "globals": "^17.11.0",
-    "prettier": "^3.9.6"
+    "prettier": "^3.9.6",
+    "typescript": "^5.7.0"
   },
   "contributors": [
     {
       "name": "David Newman",
       "email": "david@retiform.dev"
     }
-  ]
+  ],
+  "types": "./dist/index.d.ts"
 }

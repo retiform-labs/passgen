@@ -23,3 +23,7 @@ Thumbs.db
 
 # Unrelated projects (should not be in this repo)
 dfhack-mcp/
+
+# Build output. Compiled from src/ by `npm run build`; never committed.
+# The published tarball includes it via package.json "files".
+dist/

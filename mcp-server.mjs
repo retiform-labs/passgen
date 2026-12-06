@@ -23,18 +23,19 @@
  *
  * @phase Phase 3 — MCP Integration + Phase 7 Security Modeling
  */
-import { createRequire } from 'module'
-import { fileURLToPath } from 'url'
-import { dirname, join } from 'path'
 import { createSimpleServer } from '@retiform/mcp-ai/simple-server/index.js'
 import { z } from 'zod'
 
-// Dynamic require to import the CJS passgen core
-const require = createRequire(import.meta.url)
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const passgen = require(join(__dirname, 'passgen.js'))
-
-const {
+// ── Core implementation ───────────────────────────────
+// ESM static imports from the NEW TypeScript implementation, never from
+// passgen.js. Two implementations of one algorithm is the exact divergence the
+// port exists to prevent, so this file no longer has a second source of truth.
+//
+// WHY `dist/` AND NOT `src/index.ts`: Node can import a .ts file with no flag
+// only from 22.18 onward. CI runs 20.x as well (see .github/workflows/ci.yml),
+// so a .ts specifier here would fail on the 20.x leg. `dist/` is emitted by
+// `npm run build`, which `pretest` and `prepublishOnly` both run.
+import {
   derivePassword,
   estimateMasterEntropy,
   estimatePasswordEntropy,
@@ -45,16 +46,21 @@ const {
   estimateEmojiPhraseEntropy,
   analyzeMasterStrength,
   formatCrackTime,
-  loadDicewareWordlist,
-  generateDicewareMaster,
-  checkMasterPwned,
   BIP39_CONFIG,
   MIN_WORD_LENGTH,
   MAX_WORD_LENGTH,
   DEFAULT_WORD_LENGTH,
   DEFAULT_SYMBOL_RATIO,
   DEFAULT_VERSION,
-} = passgen
+} from './dist/index.js'
+
+// Node-only features. Deliberately outside the isomorphic surface because they
+// touch the filesystem and the network; never reachable from dist/index.js.
+import {
+  loadDicewareWordlist,
+  generateDicewareMaster,
+} from './dist/node/diceware.js'
+import { checkMasterPwned } from './dist/node/breach.js'
 
 // ── Transport Detection ───────────────────────────────
 /**
@@ -105,7 +111,7 @@ const tools = [
       emoji: z.boolean().default(false).describe('Include emoji characters (NOT recommended for most services).'),
       symbolRatio: z.number().min(0).max(100).default(DEFAULT_SYMBOL_RATIO).describe('Percentage of characters to replace with symbols when --symbols is true.'),
       emojiRatio: z.number().min(0).max(100).default(24).describe('Percentage of characters to replace with emoji when --emoji is true.'),
-      version: z.number().int().min(1).max(2).default(DEFAULT_VERSION).describe('Derivation version. v1=legacy bare concat (backward compat); v2=null-delimited encoding (secure, default).'),
+      version: z.number().int().min(1).max(3).default(DEFAULT_VERSION).describe('Derivation version. v1=legacy bare concat; v2=null-delimited encoding (0.3.x default); v3=NFC-normalized length-prefixed encoding (DEFAULT since 0.4.0). Omitting this now yields v3, which derives a DIFFERENT password than the same call did under 0.3.x — pass 2 to keep existing passwords.'),
     },
     execute: async ({ master, service, identity, length, symbols, caps, emoji, symbolRatio, emojiRatio, version }) => {
       if (!master) {
