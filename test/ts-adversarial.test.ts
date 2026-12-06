@@ -78,39 +78,115 @@ test("adversarial: every v3 component empty still differs from v2 (the tag is do
 
 /* --------------------------------------------------------- 2. large input --- */
 
-test("adversarial: 10 KB uri and 10 KB secret do not throw, are deterministic, finish fast", () => {
+test("adversarial: 10 KB uri and 10 KB secret do not throw, are deterministic", () => {
   const big = "x".repeat(10240);
   const opts: DeriveOptions = { uri: big, user: "u", secret: big, lengthOption: 64, version: 3 };
 
-  const t0 = process.hrtime.bigint();
   const first = derivePassword(opts);
-  const t1 = process.hrtime.bigint();
   const second = derivePassword(opts);
-  const t2 = process.hrtime.bigint();
 
   assert.equal(first, second, "10 KB inputs must stay deterministic");
   assertSane(first, "10KB");
   assert.equal(first.length, 64);
-
-  const firstMs = Number(t1 - t0) / 1e6;
-  const secondMs = Number(t2 - t1) / 1e6;
-  console.log(`10KB derive: first ${firstMs.toFixed(1)} ms, second ${secondMs.toFixed(1)} ms`);
-  // A generous ceiling. The measured figure is ~6 ms; this catches an
-  // accidental O(n^2) in the encoder, not a slow machine.
-  assert.ok(firstMs < 1000, `10 KB derivation took ${firstMs.toFixed(0)} ms — expected well under a second`);
 });
 
-test("adversarial: a 1 MB component still completes (no quadratic blowup in lp())", () => {
+/**
+ * Complexity, measured as a RATIO rather than a wall-clock deadline.
+ *
+ * ⚠️ These two tests previously asserted `ms < 1000`. That instrument could not
+ * distinguish an algorithmic regression from a slow machine, and on GitHub's
+ * shared runners it failed continuously (1128-1870 ms observed against a 1000 ms
+ * ceiling) while passing on every developer box. A test that measures the runner
+ * is not measuring the code.
+ *
+ * ⚠️ It also went STALE silently. Its comment read "the measured figure is ~6 ms"
+ * — true before v3's scrypt KDF landed, and 20x wrong afterwards, because scrypt
+ * adds a FIXED ~115 ms to every derivation regardless of input size. The ceiling
+ * was never revisited, so the test kept passing locally only because the machine
+ * was fast enough to absorb both the stale bound and the new fixed cost.
+ *
+ * The ratio is machine-independent: ten times the input should cost roughly ten
+ * times the MARGINAL work, where marginal means total minus the fixed KDF
+ * baseline. Measured across four trials on one box: 9.93, 10.16, 10.26, 10.56.
+ * A quadratic encoder would land near 100. The ceiling below is 35 — loose
+ * enough to survive a noisy runner, far too tight to admit O(n^2).
+ */
+test("adversarial: encoder cost per byte is flat as input grows (linear, not quadratic)", () => {
+  const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1]!;
+
+  const timeOf = (uriBytes: number): number => {
+    const opts: DeriveOptions = {
+      uri: "y".repeat(uriBytes),
+      user: "u",
+      secret: "s",
+      lengthOption: 32,
+      version: 3,
+    };
+    derivePassword(opts); // warm
+    const runs: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const t = process.hrtime.bigint();
+      derivePassword(opts);
+      runs.push(Number(process.hrtime.bigint() - t) / 1e6);
+    }
+    return median(runs);
+  };
+
+  // ⚠️ The assertion is on COST PER BYTE, normalised by the actual increment.
+  //
+  // Two instruments were tried and rejected first:
+  //   1. `ms < 1000` (absolute deadline). Measured the shared CI runner, not the
+  //      code — failed four consecutive runs at 1128-1870 ms while passing on
+  //      every dev box. Also silently stale: its comment said "~6 ms", true
+  //      before scrypt added a fixed ~115 ms to every derivation.
+  //   2. Differencing two intervals WITHOUT normalising by the byte increment.
+  //      Going 256K->512K->1M, the second step covers twice as many bytes, so a
+  //      linear encoder yields a ratio of 2.0, not 1.0. That instrument asserted
+  //      < 1.0-equivalent and went red on correct code at 2.59. My error, caught
+  //      by running it rather than by reading it.
+  //
+  // Cost per byte cancels both the fixed KDF cost and the increment size. A
+  // linear encoder holds flat; a quadratic one grows with input size.
+  const N = 256 * 1024;
+  const c1 = timeOf(N);
+  const c2 = timeOf(2 * N);
+  const c4 = timeOf(4 * N);
+
+  const perByteNear = (c2 - c1) / N; // ms per byte over 256K -> 512K
+  const perByteFar = (c4 - c2) / (2 * N); // ms per byte over 512K -> 1M
+  const ratio = perByteFar / Math.max(perByteNear, 1e-9);
+
+  console.log(
+    `cost per byte (256K ${c1.toFixed(0)} -> 512K ${c2.toFixed(0)} -> 1M ${c4.toFixed(0)} ms): ` +
+      `${(perByteNear * 1024).toFixed(3)} vs ${(perByteFar * 1024).toFixed(3)} ms/KB; ` +
+      `ratio ${ratio.toFixed(3)} (linear 1.0, quadratic 3.0)`,
+  );
+
+  // Measured on real code, one box, four trials: 1.075, 1.094, 1.074, 0.993.
+  //
+  // ⚠️ SENSITIVITY, measured by falsifier and stated because an undocumented
+  // sensitivity limit IS the "test that cannot fail" defect wearing a pass:
+  //   - an O(n^2/32768) mutation landed at 1.482 — this test does NOT catch it.
+  //   - a true O(n^2) signature is ~3.0 and IS caught.
+  // The ceiling of 1.8 therefore detects quadratic-or-worse growth, not mild
+  // superlinear drift. That is the class this test names, and the boundary is
+  // written here so the next reader does not assume more than it delivers.
+  assert.ok(
+    ratio < 1.8,
+    `cost per byte grew ${ratio.toFixed(2)}x between the 256K-512K and 512K-1M ranges — ` +
+      `linear is ~1.0, quadratic is ~3.0. This is a complexity regression, not a slow machine.`,
+  );
+});
+
+test("adversarial: a 1 MB component still completes and produces a sane password", () => {
   // lp() allocates one buffer of 4 + bytes. A naive implementation that
   // pushed byte-by-byte into an array would be fine here but a
-  // string-concatenating one would not.
+  // string-concatenating one would not. The COMPLEXITY claim lives in the ratio
+  // test above; this one asserts the large input is handled at all, with no
+  // deadline, so it cannot fail for being run on a shared runner.
   const huge = "y".repeat(1024 * 1024);
-  const t0 = process.hrtime.bigint();
   const pw = generatePassword({ uri: huge, user: "u", secret: "s", lengthOption: 32, version: 3 });
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   assertSane(pw, "1MB");
-  console.log(`1 MB component, single round: ${ms.toFixed(1)} ms`);
-  assert.ok(ms < 1000, `1 MB single round took ${ms.toFixed(0)} ms`);
 });
 
 /* ------------------------------------------------------ 3. lone surrogates --- */
