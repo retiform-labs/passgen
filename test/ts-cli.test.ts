@@ -378,6 +378,38 @@ test("cli: --context also reaches --emoji-phrase", () => {
   assert.equal(empty.stdout, absent.stdout, "an empty context must equal absence");
 });
 
+test("cli: --audit withholds context at v1/v2 — password AND digest identical, warning fires", () => {
+  // THE LOOSE END (2026-12-06). The library withholds internally now, so a
+  // direct caller of buildAuditDigest is correct; this pins the CLI boundary as
+  // well, because the CLI is where a user actually reaches the digest. Both the
+  // password line and the digest line must be byte-identical, and the warning
+  // must still fire — withholding is not the same as staying silent about it.
+  for (const version of [1, 2] as const) {
+    const plain = run([...VECTOR_ARGS, "--version", String(version), "--audit"]);
+    const scoped = run([...VECTOR_ARGS, "--version", String(version), "--context", "work", "--audit"]);
+    assert.equal(plain.status, 0, `v${version} stderr: ${plain.stderr}`);
+    assert.equal(scoped.status, 0, `v${version} stderr: ${scoped.stderr}`);
+
+    const lineOf = (out: string, prefix: string) =>
+      out.split("\n").find((l) => l.startsWith(prefix)) ?? "";
+
+    assert.ok(lineOf(plain.stdout, "# Password: "), `v${version} must print a password line`);
+    assert.ok(lineOf(plain.stdout, "# Audit digest: "), `v${version} must print a digest line`);
+
+    assert.equal(
+      lineOf(scoped.stdout, "# Password: "),
+      lineOf(plain.stdout, "# Password: "),
+      `v${version}: a context the derivation ignores must not move the password`,
+    );
+    assert.equal(
+      lineOf(scoped.stdout, "# Audit digest: "),
+      lineOf(plain.stdout, "# Audit digest: "),
+      `v${version}: nor the digest — that is the bug this lap closed`,
+    );
+    assert.match(scoped.stderr, /no effect here/i, `v${version} must still warn: ${scoped.stderr}`);
+  }
+});
+
 test("cli: --context accepts hostile Unicode deterministically", () => {
   // \u0000 is deliberately absent: argv is NUL-terminated at the kernel
   // boundary, so a NUL context cannot cross execve at all. It is covered at the

@@ -48,7 +48,7 @@ export {
   DEFAULT_VERSION,
   nfc,
   replaceLoneSurrogates,
-  canonicalField,
+  canonicalContext,
   effectiveContext,
   lp,
   buildSeedBytes,

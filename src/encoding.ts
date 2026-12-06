@@ -116,22 +116,25 @@ export function replaceLoneSurrogates(s: string): string {
 }
 
 /**
- * Canonicalize one AUDIT-DIGEST payload field.
+ * Canonicalize the `context` field of the AUDIT-DIGEST payload.
  *
- * A derived password is a function of `utf8(nfc(s))`. A lone surrogate and
- * U+FFFD encode to the same three bytes, so they derive the same password —
- * but `JSON.stringify` escapes the former as the six ASCII characters `\ud800`
- * and emits the latter literally, so the two would DIGEST differently. That is
- * the digest reporting a difference the derivation does not have.
+ * ONE caller, and the name says which field: `context` is the only string in
+ * the payload whose collapse survives the derivation. Round 1 applies
+ * `utf8(nfc(s))`, so a lone surrogate and U+FFFD encode to the same three bytes
+ * and derive the same v3 password — but `JSON.stringify` escapes the former as
+ * the six ASCII characters `\ud800` and emits the latter literally. Without
+ * this the digest reports a difference the password does not have.
  *
- * Collapsing first makes "same password" and "same digest" agree. Applied to
- * EVERY string field in the payload through this one function, so it cannot be
- * done to some and forgotten on the others.
+ * ⛔ `uri` and `user` must NOT come through here. They are rehashed by
+ * `cyrb53` in rounds 2..24, per UTF-16 code unit, which destroys the round-1
+ * collapse — those two derive DIFFERENT passwords for NFD/NFC and for
+ * lone-surrogate/U+FFFD at every version, so canonicalizing them would invert
+ * the same bug in the other direction.
  *
- * @param s - A payload field value, already stringified.
+ * @param s - The raw `context` value, already stringified.
  * @returns The canonical form used for hashing.
  */
-export function canonicalField(s: string): string {
+export function canonicalContext(s: string): string {
   return nfc(replaceLoneSurrogates(s));
 }
 
@@ -143,8 +146,9 @@ export function canonicalField(s: string): string {
  * field becomes `null` for one canonical representation.
  *
  * Withholding — rather than passing and warning — is what makes every surface
- * agree. The digest hashes `context` on every version, so a v2 call that passed
- * it would report a parameter difference the derivation does not have.
+ * agree. `buildAuditDigest` withholds internally as well, so a direct caller
+ * is correct without this; the CLI and MCP go through here so their warning
+ * fires from the same place the value is dropped.
  *
  * Mirrors the app's `effectiveContext` (`PassgenScreen.kt:676`).
  *

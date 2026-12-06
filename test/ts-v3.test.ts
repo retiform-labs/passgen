@@ -449,12 +449,11 @@ test("digest: a lone surrogate in context is digested without throwing", () => {
   // digest reporting a difference the password does not have, the mirror of the
   // bug this file exists to prevent.
   //
-  // buildAuditDigest now routes every string field through canonicalField()
-  // (lone surrogate → U+FFFD, then NFC), the same byte transform
-  // buildSeedBytes() already applied. Two inputs that derive the same password
-  // now digest the same way. The equality below is the assertion the
-  // inequality was standing in for; the derivation half is unchanged and
-  // remains the reason the digest must agree.
+  // buildAuditDigest now routes CONTEXT through canonicalContext() — lone
+  // surrogate → U+FFFD, then NFC — the same transform buildSeedBytes() applies
+  // in round 1. `context` is never rehashed, so that collapse survives into the
+  // password and the digest must agree with it. (uri/user deliberately do NOT
+  // go through it — see the collapse matrix below.)
   const replacement = buildAuditDigest({ ...DIGEST_BASE, context: "\uFFFD" });
   assert.equal(a, replacement, "same password must mean same digest");
   assert.equal(
@@ -462,4 +461,144 @@ test("digest: a lone surrogate in context is digested without throwing", () => {
     derivePassword({ ...DIGEST_BASE, context: "\uFFFD" }),
     "and the reason the digests must match: the passwords already do",
   );
+});
+
+/* --------------------------------- 8b. the digest collapse matrix, per field --- */
+
+/*
+ * THE RULE: the digest collapses an input EXACTLY where the derivation does.
+ *
+ * Round 1 builds the seed — `utf8` for v1/v2, `utf8(nfc(s))` for v3. Rounds
+ * 2..24 then rehash ONLY `uri` and `user` through `cyrb53`, which iterates
+ * UTF-16 CODE UNITS. That second pass destroys every round-1 collapse for
+ * those two fields, so NFD vs NFC and lone-surrogate vs U+FFFD all derive
+ * DIFFERENT passwords at all three versions. `secret` and `context` are never
+ * rehashed, so their round-1 collapse survives.
+ *
+ * Measured on the live build before this lap (24/24 rows):
+ *
+ *   field    | NFD vs NFC        | lone surrogate vs U+FFFD
+ *   ---------|-------------------|--------------------------
+ *   uri      | differs v1,v2,v3  | differs v1,v2,v3
+ *   user     | differs v1,v2,v3  | differs v1,v2,v3
+ *   secret   | differs v1,v2     | same v1,v2,v3
+ *   context  | same              | same
+ *
+ * `secret` is not a digest field at all — the master is never hashed into it.
+ *
+ * ⚠️ THIS MATRIX IS THE WITNESS FOR THE WORST BUG THIS FILE COULD MISS: a
+ * digest that canonicalized `uri`/`user` would report "identical parameters"
+ * for two calls that derive DIFFERENT passwords. That was live at a116249.
+ */
+
+const NFD_URI = "cafe\u0301.example";
+const NFC_URI = "caf\u00e9.example";
+
+test("digest: NFD vs NFC in `uri` produce DIFFERENT digests (uri is RAW)", () => {
+  // THE LOAD-BEARING WITNESS. RED at a116249, where uri went through the
+  // canonicalizer; GREEN once uri is hashed raw. The derivation half is
+  // asserted first: if it ever stops differing, the digest agreement below is
+  // no longer evidence of anything.
+  assert.notEqual(
+    derivePassword({ ...DIGEST_BASE, version: 2, uri: NFD_URI }),
+    derivePassword({ ...DIGEST_BASE, version: 2, uri: NFC_URI }),
+    "the derivation must distinguish NFD from NFC in uri at v2",
+  );
+  assert.notEqual(
+    buildAuditDigest({ ...DIGEST_BASE, version: 2, uri: NFD_URI }),
+    buildAuditDigest({ ...DIGEST_BASE, version: 2, uri: NFC_URI }),
+    "the digest must not collapse what the derivation keeps apart (v2)",
+  );
+  // Same claim at v3, where round 1 alone WOULD collapse — rounds 2..24 undo it.
+  assert.notEqual(
+    buildAuditDigest({ ...DIGEST_BASE, version: 3, uri: NFD_URI }),
+    buildAuditDigest({ ...DIGEST_BASE, version: 3, uri: NFC_URI }),
+    "cyrb53 in rounds 2..24 destroys the v3 round-1 collapse for uri",
+  );
+});
+
+test("digest: NFD vs NFC in `user` produce DIFFERENT digests (user is RAW)", () => {
+  assert.notEqual(
+    derivePassword({ ...DIGEST_BASE, version: 2, user: NFD_URI }),
+    derivePassword({ ...DIGEST_BASE, version: 2, user: NFC_URI }),
+    "the derivation must distinguish NFD from NFC in user at v2",
+  );
+  assert.notEqual(
+    buildAuditDigest({ ...DIGEST_BASE, version: 2, user: NFD_URI }),
+    buildAuditDigest({ ...DIGEST_BASE, version: 2, user: NFC_URI }),
+    "the digest must not collapse what the derivation keeps apart (v2)",
+  );
+  assert.notEqual(
+    buildAuditDigest({ ...DIGEST_BASE, version: 3, user: NFD_URI }),
+    buildAuditDigest({ ...DIGEST_BASE, version: 3, user: NFC_URI }),
+    "cyrb53 in rounds 2..24 destroys the v3 round-1 collapse for user",
+  );
+});
+
+test("digest: lone surrogate vs U+FFFD in `uri` produce DIFFERENT digests", () => {
+  // The mirror of the context case above, and the one a116249 got backwards.
+  const lone = { ...DIGEST_BASE, version: 3, uri: "x\uD800y" };
+  const repl = { ...DIGEST_BASE, version: 3, uri: "x\uFFFDy" };
+  assert.notEqual(derivePassword(lone), derivePassword(repl), "the passwords differ");
+  assert.notEqual(
+    buildAuditDigest(lone),
+    buildAuditDigest(repl),
+    "so the digests must differ — a matching digest here would be the bug",
+  );
+});
+
+test("digest: NFD vs NFC in `context` produce the SAME digest (context is canonical)", () => {
+  // Round 1 applies utf8(nfc(s)) and context is never rehashed, so the two
+  // derivations coincide and the digest must agree with that.
+  const a = { ...DIGEST_BASE, version: 3, context: "cafe\u0301" };
+  const b = { ...DIGEST_BASE, version: 3, context: "caf\u00e9" };
+  assert.equal(derivePassword(a), derivePassword(b), "the passwords already agree");
+  assert.equal(buildAuditDigest(a), buildAuditDigest(b), "so the digests must agree");
+});
+
+for (const version of [1, 2] as const) {
+  test(`digest: v${version} withholds context — absent and set are one digest`, () => {
+    // THE WITHHOLDING WITNESS. v1/v2 cannot consume a third namespace axis, so
+    // the digest must resolve context to "" before building the payload.
+    // RED at a116249 for a DIRECT caller of buildAuditDigest (the CLI withheld,
+    // the builder did not), GREEN once the decision moved into the builder.
+    const absent = buildAuditDigest({ ...DIGEST_BASE, version });
+    const set = buildAuditDigest({ ...DIGEST_BASE, version, context: "work" });
+    const setOther = buildAuditDigest({ ...DIGEST_BASE, version, context: "home" });
+    assert.equal(
+      derivePassword({ ...DIGEST_BASE, version }),
+      derivePassword({ ...DIGEST_BASE, version, context: "work" }),
+      `the derivation ignores context at v${version}`,
+    );
+    assert.equal(absent, set, `v${version} must not digest a context it ignores`);
+    assert.equal(absent, setOther, `nor a different one`);
+  });
+}
+
+test("digest: a well-formed surrogate PAIR in `uri` survives untouched", () => {
+  // ADVERSARIAL against a naive "strip all surrogates" fix. An emoji is a
+  // surrogate PAIR in UTF-16; a strip-everything implementation would delete it
+  // and make the digest identical to one with no emoji at all.
+  const withEmoji = buildAuditDigest({ ...DIGEST_BASE, version: 3, uri: "site\u{1F600}.example" });
+  const without = buildAuditDigest({ ...DIGEST_BASE, version: 3, uri: "site.example" });
+  assert.notEqual(withEmoji, without, "an astral character must not be stripped from uri");
+  assert.notEqual(
+    derivePassword({ ...DIGEST_BASE, version: 3, uri: "site\u{1F600}.example" }),
+    derivePassword({ ...DIGEST_BASE, version: 3, uri: "site.example" }),
+    "and the derivation keeps it too, which is why the digest must",
+  );
+});
+
+test("digest: NUL byte and a 4-byte emoji in `context` are deterministic", () => {
+  for (const ctx of ["a\u0000b", "\u{1F600}\u{1F510}\u{1F9FF}"]) {
+    const once = buildAuditDigest({ ...DIGEST_BASE, version: 3, context: ctx });
+    const twice = buildAuditDigest({ ...DIGEST_BASE, version: 3, context: ctx });
+    assert.equal(once, twice, `deterministic on ${JSON.stringify(ctx)}`);
+    assert.equal(once.length, 64, `64 hex chars for ${JSON.stringify(ctx)}`);
+    assert.notEqual(
+      once,
+      buildAuditDigest({ ...DIGEST_BASE, version: 3 }),
+      `a NUL-bearing or astral context is not the empty context: ${JSON.stringify(ctx)}`,
+    );
+  }
 });

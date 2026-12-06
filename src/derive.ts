@@ -31,7 +31,7 @@
 import { sha3Hex } from "./hash.ts";
 import {
   buildSeedBytes,
-  canonicalField,
+  canonicalContext,
   resolveVersion,
   DEFAULT_VERSION,
   type Version,
@@ -366,6 +366,28 @@ export function derivePassword(opts: DeriveOptions): string {
  * digest from a pre-0.4.0 tree must recompute it; there is no migration,
  * because there is nothing to migrate from that shipped.
  *
+ * # THE RULE, PER FIELD — collapse exactly where the derivation collapses
+ *
+ * `uri` and `user` are hashed RAW, with no canonicalization. Round 1 builds the
+ * seed (`utf8` for v1/v2, `utf8(nfc(s))` for v3), but rounds 2..24 rehash both
+ * fields through `cyrb53`, which iterates UTF-16 CODE UNITS. That second pass
+ * destroys any round-1 collapse: NFD and NFC derive different passwords at
+ * every version, as do a lone surrogate and U+FFFD. Canonicalizing here would
+ * make the digest report "identical parameters" for two calls that are not.
+ *
+ * `context` is CANONICALIZED — lone surrogate -> U+FFFD, then NFC. It is not
+ * rehashed after round 1, so its collapse survives: a lone surrogate and
+ * U+FFFD derive the same v3 password, and the digest must agree.
+ *
+ * `secret` is deliberately NOT a digest field — the master is never hashed into
+ * the digest.
+ *
+ * # WITHHOLDING HAPPENS HERE, NOT IN THE CALLERS
+ *
+ * v1 and v2 cannot consume a third namespace axis, so `context` resolves to
+ * `""` before the payload is built. The CLI and MCP withhold it as well
+ * (`effectiveContext`); the builder must be correct alone regardless.
+ *
  * @param opts - Derivation options.
  * @returns A 64-character hex digest.
  */
@@ -373,28 +395,24 @@ export function buildAuditDigest(opts: DeriveOptions): string {
   const r = resolve(opts);
   return sha3Hex(
     JSON.stringify({
-      // Every STRING field goes through canonicalField: lone surrogate ->
-      // U+FFFD, then NFC — the same byte transform buildSeedBytes applies. Two
-      // inputs that derive the SAME password can no longer produce different
-      // digests, which is how the split got in (JSON.stringify escapes a lone
-      // surrogate as `\ud800` and emits U+FFFD literally).
+      // THE RULE, PER STRING FIELD — the digest collapses exactly where the
+      // derivation collapses, and nowhere else.
       //
-      // ⚠️ KNOWN OVER-COLLAPSE ON `uri` / `user` (2026-12-06, awaiting a
-      // ruling). The rationale is exactly right for `context`, where the
-      // derivation collapses too. It is TOO STRONG for `uri` and `user` on v3:
-      // round 1 hashes identical bytes, but rounds 2..24 run `cyrb53` over the
-      // JS string per UTF-16 code unit, so 0xD800 and 0xFFFD DERIVE DIFFERENT
-      // PASSWORDS while this function now reports the same digest. That is the
-      // failure the KDoc above forbids — a digest that says "identical
+      // `uri` / `user`: RAW. Rounds 2..24 rehash both through `cyrb53`, which
+      // iterates UTF-16 code units, so any round-1 collapse is destroyed —
+      // NFD vs NFC and lone-surrogate vs U+FFFD all derive DIFFERENT passwords
+      // at every version. Canonicalizing here would report "identical
       // parameters" for two calls that are not.
       //
-      // Measured, not argued: buildAuditDigest({uri:"\uD800"}) ===
-      // buildAuditDigest({uri:"\uFFFD"}) is TRUE, while the two derivePassword
-      // calls differ. A version-aware transform (canonicalize only where the
-      // derivation also collapses) would close both; it is a value change that
-      // needs the owner's word, so it is NOT applied here.
-      uri: canonicalField(r.uri),
-      user: canonicalField(r.user),
+      // `context`: CANONICALIZED. It is never rehashed after round 1, so its
+      // collapse survives: a lone surrogate and U+FFFD derive the SAME v3
+      // password, and the digest must agree. JSON.stringify would otherwise
+      // escape the former as `\ud800` and emit the latter literally.
+      //
+      // `secret` is not a field at all — the master is never hashed into the
+      // digest, which is what makes it safe to share.
+      uri: r.uri,
+      user: r.user,
       lengthOption: r.lengthOption,
       useSymbols: r.useSymbols,
       useCapitalLetters: r.useCapitalLetters,
@@ -402,9 +420,12 @@ export function buildAuditDigest(opts: DeriveOptions): string {
       symbolRatio: r.symbolRatio,
       emojiRatio: r.emojiRatio,
       version: r.version,
-      // v3's third namespace axis. Omitting it collapses two
-      // different derivations onto one digest — see the KDoc above.
-      context: canonicalField(r.context),
+      // v3's third namespace axis. WITHHELD at v1/v2 HERE, not by the callers:
+      // the derivation ignores it on those versions, so a digest that hashed it
+      // would report a parameter difference the password does not have. The CLI
+      // and MCP also withhold (effectiveContext) — belt and braces — but a
+      // direct caller of this function must be correct alone.
+      context: canonicalContext(r.version === 3 ? r.context : ""),
     }),
   );
 }
