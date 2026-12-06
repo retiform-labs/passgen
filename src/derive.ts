@@ -31,7 +31,7 @@
 import { sha3Hex } from "./hash.ts";
 import {
   buildSeedBytes,
-  assertVersion,
+  resolveVersion,
   DEFAULT_VERSION,
   type SeedParts,
   type Version,
@@ -170,7 +170,8 @@ function resolve(opts: DeriveOptions): Resolved {
     useEmoji: opts.useEmoji === true,
     symbolRatio: clamp01(opts.symbolRatio ?? DEFAULT_SYMBOL_RATIO / 100),
     emojiRatio: clamp01(opts.emojiRatio ?? DEFAULT_EMOJI_RATIO / 100),
-    version: assertVersion(opts.version ?? DEFAULT_VERSION),
+    // resolveVersion, NOT `?? DEFAULT_VERSION`: null must throw, not select v3.
+    version: resolveVersion(opts.version),
     context: String(opts.context ?? ""),
   };
 }

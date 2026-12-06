@@ -49,6 +49,7 @@ export {
   lp,
   buildSeedBytes,
   assertVersion,
+  resolveVersion,
   type Version,
   type SeedParts,
 } from "./encoding.ts";

@@ -8,7 +8,7 @@
     "passgen-mcp": "./mcp-server.mjs"
   },
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node --test test/*.test.js test/*.test.ts",
     "test:core": "node --test test/passgen.test.js",
     "test:phase2": "node --test test/phase2.test.js",
     "test:mcp": "node --test test/mcp-server.test.js",

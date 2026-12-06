@@ -191,3 +191,27 @@ export function assertVersion(v: unknown): Version {
     `Unsupported derivation version: ${String(v)}. Expected 1, 2 or 3.`,
   );
 }
+
+/**
+ * Resolve the version to use, distinguishing ABSENT from NULL.
+ *
+ * - `undefined` (key omitted, or a variable that was never set) => the default.
+ *   This is required: it is what makes `version: 3` the 0.4.0 policy.
+ * - `null` => THROW. `null` is an explicit value meaning "unknown", and
+ *   treating unknown as "silently use the newest" is exactly the migration
+ *   hazard the version policy creates. A config read that returns null
+ *   (`config.version ?? null`, a missing JSON field mapped to null, a database
+ *   column that is NULL) would otherwise rotate every password the user has,
+ *   with no error and no signal.
+ *
+ * The distinction is the whole point. A single `??` collapses the two and is
+ * how this bug got in the first time.
+ *
+ * @param v - Candidate version, possibly absent or explicitly null.
+ * @returns A valid Version.
+ * @throws RangeError when `v` is present but not 1, 2 or 3 (including null).
+ */
+export function resolveVersion(v: unknown): Version {
+  if (v === undefined) return DEFAULT_VERSION;
+  return assertVersion(v);
+}
