@@ -71,6 +71,7 @@ interface CliOptions {
   symbolRatio: number;
   emojiRatio: number;
   version: number;
+  context: string;
   showEntropy: boolean;
   showAudit: boolean;
   mode: Mode;
@@ -113,6 +114,12 @@ Password Mode (default):
   --symbol-ratio <n>       Symbol replacement ratio % [0–100] (default: 32)
   --emoji-ratio <n>        Emoji replacement ratio % [0–100] (default: 24)
   --version <n>            Derivation version [1|2|3] (default: 3)
+  --context <value>        Optional extra secret mixed into the v3 derivation.
+                           Empty is the default. v1 and v2 ignore it.
+                           ⚠️  SECOND SECRET: if you set one, you must remember
+                           it exactly. It is not stored anywhere and cannot be
+                           recovered — lose it and every password it scoped is
+                           gone.
 
 Seed Phrase Mode:
   --seed-phrase            Generate a deterministic mnemonic
@@ -172,6 +179,7 @@ function parseArgs(argv: string[]): CliOptions {
     symbolRatio: DEFAULT_SYMBOL_RATIO / 100,
     emojiRatio: DEFAULT_EMOJI_RATIO / 100,
     version: DEFAULT_VERSION,
+    context: "",
     showEntropy: false,
     showAudit: false,
     mode: "password",
@@ -222,6 +230,9 @@ function parseArgs(argv: string[]): CliOptions {
         break;
       case "--version":
         opts.version = parseInt(next(), 10);
+        break;
+      case "--context":
+        opts.context = next();
         break;
       case "--seed-phrase":
         opts.mode = "seed-phrase";
@@ -358,6 +369,28 @@ function showEmojiSet(): void {
 export function main(argv: string[]): void {
   const cli = parseArgs(argv);
 
+  /* A context is a SECOND SECRET, and a version-scoped one.
+   *
+   * v1 and v2 are frozen and cannot consume it; the seed-phrase generator
+   * never takes it at all. Deriving silently as if it were absent is the
+   * footgun this closes: the user set a context, saw no error, and received a
+   * password that any context-less tool reproduces exactly.
+   *
+   * Warn, never error. The invocation is legal and the password it yields is
+   * the one those parameters actually describe; inventing a failure would be
+   * the over-correction. */
+  if (
+    cli.context !== "" &&
+    (cli.mode === "seed-phrase" ||
+      (cli.mode === "password" && cli.version !== 3))
+  ) {
+    const why =
+      cli.mode === "seed-phrase"
+        ? "the seed-phrase generator never uses one"
+        : `v${cli.version} is frozen and ignores it`;
+    console.error(`Warning: --context has no effect here — ${why}.`);
+  }
+
   switch (cli.mode) {
     case "seed-phrase": {
       const phrase = generateSeedPhrase(cli.master, cli.wordCount);
@@ -374,7 +407,16 @@ export function main(argv: string[]): void {
     }
 
     case "emoji-phrase": {
-      const phrase = generateEmojiPhrase(cli.master, cli.symbolCount);
+      /* 3rd arg is the symbol set; `undefined` keeps its default (emoji-1024).
+       * The 4th is the domain-separating salt, which is this tool's --context.
+       * Passing it positionally is what keeps the CLI and the MCP tool on ONE
+       * axis instead of two differently-named ones. */
+      const phrase = generateEmojiPhrase(
+        cli.master,
+        cli.symbolCount,
+        undefined,
+        cli.context,
+      );
       console.log(phrase);
       if (cli.showEntropy) {
         /* The MEASURED figure, never the label.
@@ -399,6 +441,9 @@ export function main(argv: string[]): void {
         console.log(
           `# Symbols: ${cli.symbolCount}  |  Entropy: ~${bits.toFixed(2)} bits  |  Set size: ${set.size} (emoji-1024)${labelNote}`,
         );
+        if (cli.context !== "") {
+          console.log("# Context is a separate secret and is NOT counted in the entropy above.");
+        }
       }
       break;
     }
@@ -470,6 +515,7 @@ export function main(argv: string[]): void {
         symbolRatio: cli.symbolRatio,
         emojiRatio: cli.emojiRatio,
         version: cli.version,
+        context: cli.context,
       });
 
       if (cli.showEntropy) {
@@ -480,6 +526,12 @@ export function main(argv: string[]): void {
           `# Master entropy estimate: ~${masterBits} bits (${classifyStrength(masterBits)})`,
         );
         console.log(`# Password entropy estimate: ~${passBits} bits`);
+        /* A context is a second secret carrying UNKNOWN entropy that these
+         * two figures cannot see. Printing them unqualified would understate
+         * the real strength for anyone reading the numbers as the whole story. */
+        if (cli.context !== "") {
+          console.log("# Context is a separate secret and is NOT counted in the entropy above.");
+        }
       } else if (cli.showAudit) {
         const digest = buildAuditDigest({
           uri: cli.service,
@@ -491,6 +543,7 @@ export function main(argv: string[]): void {
           symbolRatio: cli.symbolRatio,
           emojiRatio: cli.emojiRatio,
           version: cli.version,
+          context: cli.context,
         });
         console.log(`# Password: ${password}`);
         console.log(`# Audit digest: ${digest.slice(0, 32)}…`);

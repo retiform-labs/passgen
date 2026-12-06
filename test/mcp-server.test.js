@@ -240,4 +240,150 @@ describe('Phase 3: MCP Server Tools', async () => {
     assert.ok(!text.includes('undefined'), `no undefined in output: ${text}`);
     assert.ok(!text.includes('NaN'), `no NaN in output: ${text}`);
   });
+  // ── context: the v3 third namespace axis, surfaced at the tool boundary ──
+
+  /**
+   * The engine has carried `context` since 0.4.0, but no MCP schema field
+   * reached it. These cases are the schema's witness.
+   *
+   * `context` is a SECOND SECRET. Nothing here can be recovered.
+   */
+
+  it('generate_password schema EXPOSES context', () => {
+    // The field must exist on the schema, not merely be destructured — an
+    // undeclared parameter is invisible to every MCP client, which is exactly
+    // the defect this change removes.
+    const parsed = generatePassword.inputSchema.context
+    assert.ok(parsed, 'inputSchema must declare context')
+    // Optional: an existing caller that omits it must keep working.
+    assert.strictEqual(parsed.isOptional(), true, 'context must be optional')
+  });
+
+  it('generate_password: a context reaches the engine and changes the password', async () => {
+    const base = {
+      master: 'brainwallet-test', service: 'github', identity: 'personal',
+      length: 32, symbols: false, caps: false, emoji: false,
+      symbolRatio: 0, emojiRatio: 0, version: 3,
+    }
+    const absent = await generatePassword.execute({ ...base })
+    const scoped = await generatePassword.execute({ ...base, context: 'work' })
+    assert.ok(!absent.isError, absent.content?.[0]?.text)
+    assert.ok(!scoped.isError, scoped.content?.[0]?.text)
+    assert.notStrictEqual(scoped.content[0].text, absent.content[0].text)
+  });
+
+  it('generate_password: empty context is identical to omitting it', async () => {
+    const base = {
+      master: 'brainwallet-test', service: 'github', identity: 'personal',
+      length: 32, symbols: false, caps: false, emoji: false,
+      symbolRatio: 0, emojiRatio: 0, version: 3,
+    }
+    const absent = await generatePassword.execute({ ...base })
+    const empty = await generatePassword.execute({ ...base, context: '' })
+    assert.strictEqual(empty.content[0].text, absent.content[0].text)
+  });
+
+  it('generate_password: a context on v2 warns and does not change the password', async () => {
+    // v2 is frozen. The tool cannot error — the call is legal — so it must SAY
+    // the context was void, or a caller believes a secret took part that never
+    // reached the derivation.
+    const base = {
+      master: 'brainwallet-test', service: 'github', identity: 'personal',
+      length: 32, symbols: false, caps: false, emoji: false,
+      symbolRatio: 0, emojiRatio: 0, version: 2,
+    }
+    const plain = await generatePassword.execute({ ...base })
+    const scoped = await generatePassword.execute({ ...base, context: 'work' })
+    assert.ok(!scoped.isError, scoped.content?.[0]?.text)
+
+    // The password is still the FIRST line, so an existing caller's parse holds.
+    const pwLine = scoped.content[0].text.split('\n')[0]
+    assert.strictEqual(pwLine, plain.content[0].text)
+    assert.match(scoped.content[0].text, /no effect/i, scoped.content[0].text)
+  });
+
+  it('generate_password: a context on v3 appends NO warning', async () => {
+    const result = await generatePassword.execute({
+      master: 'brainwallet-test', service: 'github', identity: 'personal',
+      length: 32, symbols: false, caps: false, emoji: false,
+      symbolRatio: 0, emojiRatio: 0, version: 3, context: 'work',
+    })
+    assert.ok(!result.isError)
+    assert.doesNotMatch(result.content[0].text, /no effect/i)
+  });
+
+  it('generate_password: hostile Unicode in context is deterministic and never crashes', async () => {
+    // NUL is included HERE and not in the CLI cases: argv is NUL-terminated at
+    // the kernel boundary, so a NUL cannot cross execve. Here the value is an
+    // ordinary JS string, which is exactly where the length-prefix encoder has
+    // to cope with it.
+    const contexts = [
+      'a\u0000b',              // embedded NUL — the v2 collision defect's shape
+      '\uD800',                // lone high surrogate
+      '\uDFFF',                // lone low surrogate
+      '\uD83D\uDE00',          // U+1F600, 4-byte UTF-8
+      '\u65E5\u672C\u8A9E',    // multi-byte CJK
+    ]
+    for (const ctx of contexts) {
+      const opts = {
+        master: 'hostile', service: 'svc', identity: 'me',
+        length: 24, symbols: false, caps: false, emoji: false,
+        symbolRatio: 0, emojiRatio: 0, version: 3, context: ctx,
+      }
+      const a = await generatePassword.execute(opts)
+      const b = await generatePassword.execute(opts)
+      const label = JSON.stringify(ctx)
+      assert.ok(!a.isError, `${label}: ${a.content?.[0]?.text}`)
+      assert.strictEqual(a.content[0].text, b.content[0].text, `${label} deterministic`)
+      assert.strictEqual(a.content[0].text.length, 24, `${label} length kept`)
+    }
+  });
+
+  it('audit_params schema EXPOSES context', () => {
+    // Load-bearing: buildAuditDigest hashes context since 0.4.0, so without
+    // this field the digest is computed over an always-empty context.
+    assert.ok(auditParams.inputSchema.context, 'inputSchema must declare context')
+  });
+
+  it('audit_params: differing contexts produce DIFFERENT digests', async () => {
+    // The whole purpose of the digest is "why is my password different on
+    // another device". A digest blind to context reports two devices as
+    // matching while their passwords differ — the worst possible answer.
+    const base = {
+      service: 'github', identity: 'personal', length: 32,
+      symbols: false, caps: false, emoji: false,
+      symbolRatio: 0, emojiRatio: 0, version: 3,
+    }
+    const hex = (t) => t.match(/Audit digest: ([a-f0-9]+)/)[1]
+    const absent = hex((await auditParams.execute({ ...base })).content[0].text)
+    const scoped = hex((await auditParams.execute({ ...base, context: 'work' })).content[0].text)
+    assert.notStrictEqual(scoped, absent, 'context must move the digest')
+  });
+
+  it('audit_params: an empty context is identical to omitting it', async () => {
+    const base = {
+      service: 'github', identity: 'personal', length: 32,
+      symbols: false, caps: false, emoji: false,
+      symbolRatio: 0, emojiRatio: 0, version: 3,
+    }
+    const hex = (t) => t.match(/Audit digest: ([a-f0-9]+)/)[1]
+    const absent = hex((await auditParams.execute({ ...base })).content[0].text)
+    const empty = hex((await auditParams.execute({ ...base, context: '' })).content[0].text)
+    assert.strictEqual(empty, absent)
+  });
+
+  it('generate_emoji_phrase schema EXPOSES context', () => {
+    assert.ok(generateEmojiPhrase.inputSchema.context, 'inputSchema must declare context')
+  });
+
+  it('generate_emoji_phrase: a context reaches the generator and changes the phrase', async () => {
+    // The generator's 4th `salt` parameter. Exposed under the SAME name as the
+    // password tool so the tool boundary has one axis, not two vocabularies.
+    const absent = await generateEmojiPhrase.execute({ master: 'ctx-emoji', count: 8 })
+    const scoped = await generateEmojiPhrase.execute({ master: 'ctx-emoji', count: 8, context: 'work' })
+    const empty = await generateEmojiPhrase.execute({ master: 'ctx-emoji', count: 8, context: '' })
+    assert.ok(!scoped.isError, scoped.content?.[0]?.text)
+    assert.notStrictEqual(scoped.content[0].text, absent.content[0].text)
+    assert.strictEqual(empty.content[0].text, absent.content[0].text)
+  });
 });

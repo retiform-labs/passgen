@@ -101,7 +101,7 @@ const TRANSPORT = detectTransport()
 const tools = [
   {
     name: 'generate_password',
-    description: 'Derive a deterministic, cryptographically-stretched password from a master secret and service identity. Stateless: same inputs always produce the same password.',
+    description: 'Derive a deterministic, cryptographically-stretched password from a master secret and service identity. Stateless: same inputs always produce the same password. An optional `context` (v3 only) is a SECOND SECRET mixed into the derivation: if you set one you must remember it exactly — it is not stored and cannot be recovered.',
     inputSchema: {
       master: z.string().min(1).describe('Master secret (brain-wallet seed). Keep this safe — it is the root of all derived passwords.'),
       service: z.string().min(1).default('service').describe('Service name or URI (e.g. "github.com", "mybank").'),
@@ -113,8 +113,14 @@ const tools = [
       symbolRatio: z.number().min(0).max(100).default(DEFAULT_SYMBOL_RATIO).describe('Percentage of characters to replace with symbols when --symbols is true.'),
       emojiRatio: z.number().min(0).max(100).default(24).describe('Percentage of characters to replace with emoji when --emoji is true.'),
       version: z.number().int().min(1).max(3).default(DEFAULT_VERSION).describe('Derivation version. v1=legacy bare concat; v2=null-delimited encoding (0.3.x default); v3=NFC-normalized length-prefixed encoding (DEFAULT since 0.4.0). Omitting this now yields v3, which derives a DIFFERENT password than the same call did under 0.3.x — pass 2 to keep existing passwords.'),
+      /* v3 ONLY. v1 and v2 are frozen and cannot consume it, so a context on
+       * those versions derives as if it were absent. This tool has no stderr —
+       * its only surface is the returned text — so the warning rides WITH the
+       * answer rather than failing: the call is legal and that password is
+       * genuinely what those parameters describe. */
+      context: z.string().optional().default('').describe('v3 only: an optional extra secret mixed into the derivation as a third namespace axis (e.g. "work", "personal"). A SECOND SECRET — if you set it you must remember it exactly; it is not stored anywhere and cannot be recovered, and losing it loses every password it scoped. Ignored by v1 and v2. Empty is the default.'),
     },
-    execute: async ({ master, service, identity, length, symbols, caps, emoji, symbolRatio, emojiRatio, version }) => {
+    execute: async ({ master, service, identity, length, symbols, caps, emoji, symbolRatio, emojiRatio, version, context = '' }) => {
       if (!master) {
         return { content: [{ type: 'text', text: 'Error: master secret is required' }], isError: true }
       }
@@ -130,8 +136,18 @@ const tools = [
           symbolRatio: symbolRatio / 100,
           emojiRatio: emojiRatio / 100,
           version,
+          context,
         })
-        return { content: [{ type: 'text', text: password }] }
+        /* A v1/v2 call cannot consume `context`. Returning the password alone
+         * would let a caller believe a context took part in a derivation that
+         * never saw it — the silent footgun this change exists to close. The
+         * password stays the FIRST line so an existing caller's parse is
+         * unaffected; the caveat is appended, never prepended. */
+        const voided = context !== '' && version !== 3
+        const body = voided
+          ? `${password}\n\nWarning: context has no effect on v${version} (it is frozen and ignores the field). This password does not depend on your context.`
+          : password
+        return { content: [{ type: 'text', text: body }] }
       } catch (e) {
         return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true }
       }
@@ -206,6 +222,11 @@ const tools = [
       symbolRatio: z.number().default(DEFAULT_SYMBOL_RATIO).describe('Symbol ratio %.'),
       emojiRatio: z.number().default(24).describe('Emoji ratio %.'),
       version: z.number().int().default(DEFAULT_VERSION).describe('Derivation version.'),
+      /* Load-bearing, not cosmetic. `buildAuditDigest` hashes `context` since
+       * 0.4.0, so without this field the digest is computed over an ALWAYS-
+       * EMPTY context — and two devices using different contexts would report
+       * identical digests, defeating the one question this tool answers. */
+      context: z.string().optional().default('').describe('Optional extra secret mixed into the v3 derivation. Include it or the digest will not reflect it.'),
     },
     execute: async (params) => {
       const digest = buildAuditDigest({
@@ -219,6 +240,7 @@ const tools = [
         symbolRatio: params.symbolRatio / 100,
         emojiRatio: params.emojiRatio / 100,
         version: params.version,
+        context: params.context,
       })
       return { content: [{ type: 'text', text: `Audit digest: ${digest}\nCompare this with another device using identical parameters. If the digest matches, every byte of input matches (except master secret, by design).` }] }
     },
@@ -250,17 +272,26 @@ const tools = [
 
   {
     name: 'generate_emoji_phrase',
-    description: 'Generate a deterministic emoji phrase from a master secret using The Emoji Alphabet. Curated single-codepoint symbols organized in categories (nature, creatures, objects, places, remainder). Supports 1–64 symbols.',
+    description: 'Generate a deterministic emoji phrase from a master secret using The Emoji Alphabet. Curated single-codepoint symbols organized in categories (nature, creatures, objects, places, remainder). Supports 1–64 symbols. An optional `context` is a SECOND SECRET mixed into the derivation: if you set one you must remember it exactly — it is not stored and cannot be recovered.',
     inputSchema: {
       master: z.string().min(1).describe('Master secret (brain-wallet seed).'),
       count: z.number().int().min(1).max(64).default(12).describe('Number of emoji symbols (1–64).'),
+      /* Same axis as generate_password's `context`, same name at the tool
+       * boundary. It is the generator's `salt` parameter — a SECOND SECRET.
+       * If you set one you must remember it exactly: it is not stored, and a
+       * lost context loses every phrase it scoped. */
+      context: z.string().optional().default('').describe('Optional extra secret mixed into the derivation (a SECOND SECRET). Leave unset unless you have one. If you set it you must remember it exactly — it is not stored anywhere and cannot be recovered; losing it loses every phrase it scoped.'),
     },
-    execute: async ({ master, count }) => {
+    execute: async ({ master, count, context = '' }) => {
       if (!master) {
         return { content: [{ type: 'text', text: 'Error: master secret is required' }], isError: true }
       }
       try {
-        const phrase = generateEmojiPhrase(master, count)
+        /* 3rd arg is the symbol set; `undefined` keeps its default
+         * (emoji-1024). The 4th is the domain-separating salt, which is this
+         * tool's `context`. Passing it positionally keeps the CLI and this
+         * server on ONE axis instead of two differently-named ones. */
+        const phrase = generateEmojiPhrase(master, count, undefined, context)
         /* MEASURED entropy, never the label.
          *
          * This printed the label estimator, i.e. count x labelBits: 12 symbols

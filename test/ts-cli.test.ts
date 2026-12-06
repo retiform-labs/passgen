@@ -265,3 +265,135 @@ test("cli: the two emoji-entropy surfaces agree on the measured figure", () => {
     `both 1024 and 2048 must report 111.12 bits at 12 symbols, got ${agreeing.length}`,
   );
 });
+
+/* ------------------------------------------------ 8. --context (v3 axis) --- */
+
+/*
+ * `--context` is a SECOND SECRET.
+ *
+ * The engine has carried it since 0.4.0 (`DeriveOptions.context`), but no CLI
+ * flag reached it — so v3's third namespace axis was unreachable from the one
+ * surface a human actually types into. These cases are the flag's witness.
+ *
+ * Nothing here can be recovered: the value is stored nowhere.
+ */
+
+test("cli: --context reaches the engine and changes the password", () => {
+  const absent = run([...VECTOR_ARGS, "--version", "3"]);
+  const scoped = run([...VECTOR_ARGS, "--version", "3", "--context", "work"]);
+  assert.equal(absent.status, 0, `stderr: ${absent.stderr}`);
+  assert.equal(scoped.status, 0, `stderr: ${scoped.stderr}`);
+  assert.notEqual(
+    scoped.stdout.trim(),
+    absent.stdout.trim(),
+    "a non-empty context must move the derived password",
+  );
+});
+
+test("cli: --context \"\" is byte-identical to omitting the flag", () => {
+  // The absent == empty guarantee, proven at the CLI boundary rather than only
+  // in the library. A flag whose empty spelling changed the output would make
+  // a shell wrapper's `--context "$CTX"` (with CTX unset) rotate every password
+  // the moment the wrapper was introduced.
+  const absent = run([...VECTOR_ARGS, "--version", "3"]);
+  const empty = run([...VECTOR_ARGS, "--version", "3", "--context", ""]);
+  assert.equal(empty.status, 0, `stderr: ${empty.stderr}`);
+  assert.equal(empty.stdout, absent.stdout);
+});
+
+for (const version of [1, 2] as const) {
+  test(`cli: --context with --version ${version} warns and does not change the password`, () => {
+    // The footgun this exists for: a user sets a context, sees no error, and
+    // silently gets the context-free password. Frozen versions cannot consume
+    // it, so the only honest answer is to say so on stderr and derive as if it
+    // were absent.
+    const plain = run([...VECTOR_ARGS, "--version", String(version)]);
+    const scoped = run([...VECTOR_ARGS, "--version", String(version), "--context", "work"]);
+    assert.equal(scoped.status, 0, `stderr: ${scoped.stderr}`);
+    assert.equal(
+      scoped.stdout.trim(),
+      plain.stdout.trim(),
+      `v${version} must derive as if the context were absent`,
+    );
+    // Match the STEM, not an inflection: the message says "ignores it",
+    // and an /ignored/ probe fails on a correct product.
+    assert.match(scoped.stderr, /no effect here/i, `stderr must warn: ${scoped.stderr}`);
+    assert.ok(scoped.stderr.includes(`v${version}`), `stderr must name the version: ${scoped.stderr}`);
+  });
+}
+
+test("cli: --context with --version 3 says nothing on stderr", () => {
+  // The warning must be conditional. A build that warned unconditionally would
+  // train users to ignore it, which is worse than not warning at all.
+  const r = run([...VECTOR_ARGS, "--version", "3", "--context", "work"]);
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  assert.equal(r.stderr.trim(), "", `unexpected stderr: ${r.stderr}`);
+});
+
+test("cli: --entropy with --context states that the figures exclude it", () => {
+  // The entropy figures are computed from master and password only. A context
+  // adds unknown entropy those numbers cannot see, and a reader who took them
+  // as the whole story would underestimate the real strength. One clause is
+  // enough; an essay would be noise in a one-line output.
+  const r = run([...VECTOR_ARGS, "--version", "3", "--context", "work", "--entropy"]);
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+  assert.match(
+    r.stdout,
+    /NOT counted in the entropy/,
+    `--entropy must disclaim the context: ${r.stdout}`,
+  );
+});
+
+test("cli: --help documents --context and its recall hazard", () => {
+  const r = run(["--help"]);
+  assert.equal(r.status, 0);
+  assert.ok(r.stdout.includes("--context"), "help must document --context");
+  // The help body WRAPS, so a literal "cannot be recovered" never appears
+  // contiguously. \s+ is the instrument for prose, not a phrase search.
+  assert.match(
+    r.stdout,
+    /cannot be\s+recovered/,
+    "help must state that a lost context cannot be recovered",
+  );
+  assert.match(r.stdout, /v1 and v2 ignore it/i, "help must state the version limit");
+});
+
+test("cli: --context also reaches --emoji-phrase", () => {
+  // The same axis exists on the emoji generator (its `salt` argument). Leaving
+  // it reachable from the MCP tool but not from the CLI would rebuild exactly
+  // the asymmetry this change exists to remove.
+  const base = [
+    "--emoji-phrase",
+    "--master",
+    "correct horse battery staple",
+    "--symbol-count",
+    "8",
+  ];
+  const absent = run(base);
+  const scoped = run([...base, "--context", "work"]);
+  const empty = run([...base, "--context", ""]);
+  assert.equal(absent.status, 0, `stderr: ${absent.stderr}`);
+  assert.equal(scoped.status, 0, `stderr: ${scoped.stderr}`);
+  assert.notEqual(scoped.stdout, absent.stdout, "a context must move the phrase");
+  assert.equal(empty.stdout, absent.stdout, "an empty context must equal absence");
+});
+
+test("cli: --context accepts hostile Unicode deterministically", () => {
+  // \u0000 is deliberately absent: argv is NUL-terminated at the kernel
+  // boundary, so a NUL context cannot cross execve at all. It is covered at the
+  // MCP/library boundary instead, where the value is an ordinary JS string.
+  const contexts = [
+    "\uD800", // lone high surrogate — must not throw
+    "\uD83D\uDE00", // U+1F600, a 4-byte UTF-8 codepoint
+    "\u65E5\u672C\u8A9E", // multi-byte CJK
+    "x".repeat(4096), // long enough to matter to any length-prefix bug
+  ];
+  for (const ctx of contexts) {
+    const a = run([...VECTOR_ARGS, "--version", "3", "--context", ctx]);
+    const b = run([...VECTOR_ARGS, "--version", "3", "--context", ctx]);
+    const label = `${JSON.stringify(ctx).slice(0, 24)}...`;
+    assert.equal(a.status, 0, `${label} stderr: ${a.stderr}`);
+    assert.equal(a.stdout, b.stdout, `${label} must be deterministic`);
+    assert.equal(a.stdout.trim().length, 32, `${label} must keep the requested length`);
+  }
+});
