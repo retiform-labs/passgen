@@ -159,8 +159,8 @@ would.
 password. No database, no vault, no file to lose. The master secret *is* the
 backup.
 
-**It is not** a password manager, a KDF, or a recovery system. There is no
-second factor and no key rotation at the derivation layer. If the master
+**It is not** a password manager and not a recovery system. There is no second
+factor and no key rotation at the derivation layer. If the master
 leaks, every password derived from it is compromised.
 
 ---
@@ -290,9 +290,8 @@ you get v3**, which differs from what 0.3.x returned for the same call.
 
 ## Security model — the honest version
 
-**This is not a KDF, and it is not trying to be.**
-
-The 24-round state-mutation chain is *not* key stretching. The cost is the same
+**Versions 1 and 2 are not built around a KDF, and they never were.** The 24-round
+state-mutation chain in v1/v2 is *not* key stretching. The cost is the same
 for an attacker and for you, so it buys no resistance to brute force. What it
 buys is a **nonlinear relation between the master secret and the output**, so
 the derivation cannot be trivially reversed from one hash. That is a real but

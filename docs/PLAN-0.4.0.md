@@ -49,11 +49,12 @@ Done verifiably means all of:
 - 30 names exported, including internals. `sha3_512` defined but unexported.
 - `CHANGELOG.md` headings are out of order and reference 0.1.0/0.2.0, which
   never published on any scope. Fixed in P1.
-- Cost: 25 calls to `generatePassword` per derivation, each 16 SHA3 rounds.
-  Wall-clock cost is environment-dependent (hardware, Node version, load) and
-  measured at build time rather than quoted here — a figure in this line would
-  be stale the next time anyone read it. Not a memory-hard KDF; security rests
-  on master entropy, which is a documented design choice.
+- Cost in v1/v2: 25 calls to `generatePassword` per derivation, each 16 SHA3
+  rounds. Wall-clock cost is environment-dependent (hardware, Node version,
+  load) and measured at build time rather than quoted here — a figure in this
+  line would be stale the next time anyone read it.
+- **v1/v2 are not a memory-hard KDF.** That was a documented design choice for
+  which they are now permanently frozen. **v3 is**, via scrypt — see §4.7.
 - **No Gradle files exist.** The KMP app is greenfield.
 
 ## 3. Prior decisions that bind this work
@@ -174,37 +175,62 @@ namespace (fine — a salt need not be secret) or a second secret (fine — and
 then losing it loses every password it touched, exactly as losing the master
 does). The tool does not pretend to know which was meant.
 
-### 4.6 Web target — static HTML + TypeScript, not Compose/Wasm
+### 4.6 Web target — Compose/Wasm via the KMP port (DECIDED 2026-12-06)
 
-Measured against a live Compose/Wasm deployment: **12.21 MiB raw / 4.35 MiB
-gzipped**, of which 8.25 MiB is `skiko.wasm`. The TypeScript alternative is
-**≤24 KiB gzipped** (passgen 19.4 KiB + a SHA3 implementation ~5 KiB).
-Roughly **186×**.
+**The static-HTML/TypeScript web page was built and then removed.** It shipped at
+`cf673c3` and was deleted at `a116249`. This section previously argued *for* it
+at length — size (≤24 KiB gzipped vs 12.21 MiB) and auditability (8.25 MiB of
+`skiko.wasm` is not readable) — and that argument is preserved below because
+size and auditability are still true.
 
-The deciding criterion is not size but auditability. A tool that asks for a
-master password is asking for the one secret that unlocks everything else;
-"read what runs" is the entire trust model, and 8.25 MiB of Skiko is not
-readable. Nobody will audit it — which is acceptable only if what runs is
-small enough that they *could*.
+**What changed is the weighting, and it was not mine to set.** Freeman's call
+(`2026-12-06`, verbatim): *"drop the ts web site, you'll have the KMP one in no
+time."* Two things follow that the size argument did not consider:
 
-Supporting facts:
-- **Compose Multiplatform Web is Beta** (JetBrains stability page, dated 2025-09-10). Desktop and Android are Stable.
-- Browser floor is Chrome 119 / Firefox 120 / **Safari 18.2**. On iOS that is the floor for every device.
-- **WebCrypto has no SHA-3** (W3C algorithm registry is SHA-1/256/384/512 only), so any web target ships its own SHA3 regardless of framework choice. Verified against the normative registry.
-- `org.kotlincrypto.hash:sha3` *does* publish `wasmJs` — so SHA3 availability is not the reason Compose loses. Recorded so nobody re-argues it.
+1. **One identity, one beta, one bug surface.** A second web implementation means
+   a second copy of the derivation UI, a second copy of the copy-text, and a
+   second place for the version semantics to drift. The KMP port already exists
+   for Android and desktop; the web target is a build flag on it, not a product.
+2. **A static page is a second *derivation* surface to keep byte-identical.** The
+   TS library is one thing (the reference implementation); a TS *page* shipping
+   that library a second time is a delivery channel that can go stale against the
+   library it embeds.
 
-**Delivery shape:** one self-contained HTML file, all JS inlined, no
-third-party script tags, works from `file://` with the radio off. A
-reproducible-build hash published in the README so a user can verify what
-they downloaded.
+**The size/auditability tradeoff is real and is now accepted, not denied.** A
+Compose/Wasm page is multi-MB and browser-runtime-dependent. The mitigation is
+narrower than "small enough to audit": the page must set `connect-src 'none'` so
+it cannot exfiltrate a master, and the library's derivation is verifiable
+independently of the page via the differential fixture.
 
-**Honest limit, named:** a web page is the weakest delivery surface for a
-password tool, and no framework fixes it — whoever controls the server or
-CDN can swap the page. The mitigations above reduce this; they do not
-eliminate it. Prior art agrees (LessPass recommends its browser extension
-over its website). **A browser extension is the strongest web delivery and
-is out of scope for 0.4.0 — named here as the obvious next step, not added
-unilaterally.**
+**The browser cost is measured and it is the argument that got falsified.**
+
+| surface | v3 derivation, length 16 / 64 / 128 |
+|---|---|
+| Kotlin/Wasm (optimised) | 859 / 858 / 844 ms |
+| TypeScript, pure JS | 114 / 115 / 114 ms |
+| Kotlin/JVM | 75 / 65 / 67 ms |
+
+All three on the same machine, same algorithm, same parameters
+(`N=32768, r=8, p=1, dkLen=2624`). The wasmJs target compiles and runs its full
+suite — **163 tests, 0 failures**, proven by `:core:wasmJsNodeTest`, not by a
+configured-target claim.
+
+**A claim the v3 KDF decision made and then falsified:** the working note behind
+choosing scrypt over Argon2id argued that scrypt's 32-bit add-rotate-XOR core
+would dodge the WebAssembly boxing tax and make it fast in the browser. It is present in the implementation and it
+still loses ~7.5x, because `IntArray` in Kotlin/Wasm does not lower to a
+typed-array fast path. **The performance argument for scrypt-over-Argon2id is
+withdrawn; the portability argument is untouched and is why the decision stands.**
+Recorded in `SECURITY.md` so it cannot be re-derived.
+
+**Consequence for the web page:** at ~850 ms the derivation must run in a Web
+Worker. Blocking the main thread for that long is indistinguishable from a hang,
+and a user who thinks the page hung will reload into a second derivation.
+
+**Still out of scope for 0.4.0:** the Compose web *UI* (a separate lap — `:core`
+has the target; `:ui` and `:app` do not), a browser extension (the strongest web
+delivery, named as the obvious next step and not added unilaterally), and a
+reproducible-build hash published for the page.
 
 ### 4.7 Platforms and distribution
 
@@ -433,8 +459,10 @@ under a mutation — a test that cannot fail is not a witness.
 
 ## 9. What this plan does NOT establish
 
-- **It does not prove the algorithm is cryptographically strong.** 25 rounds
-  of SHA3-256 is not a memory-hard KDF. Security rests on master entropy.
+- **It does not prove v3 is cryptographically strong against a weak master.**
+  scrypt raises the cost of each guess; it cannot rescue a low-entropy master.
+  Security rests on master entropy above all. (v1/v2 have no KDF at all — 25
+  rounds of SHA3-256 — and are frozen that way.)
 - **It does not recover anyone who has lost a master secret.**
 - **It does not fix v1 or v2.** They are frozen. v3 is a new path, and a
   user who needs v2's output must pin it explicitly, forever.
