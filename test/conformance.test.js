@@ -17,12 +17,15 @@
 // cases. Two implementations that disagree about a frozen version are not
 // two implementations of the same algorithm.
 
-const test = require('node:test');
-const assert = require('node:assert');
-const fs = require('node:fs');
-const path = require('node:path');
+import test from 'node:test';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const pg = require('../passgen.js');
+import * as pg from '../passgen.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const CORPUS = JSON.parse(
   fs.readFileSync(path.join(__dirname, 'vectors', 'conformance.json'), 'utf8')

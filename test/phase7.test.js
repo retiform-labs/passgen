@@ -1,10 +1,10 @@
-const { describe, it } = require('node:test');
-const assert = require('node:assert/strict');
-const {
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
   analyzeMasterStrength, formatCrackTime,
   generateDicewareMaster, loadDicewareWordlist,
   checkMasterPwned
-} = require('../passgen.js');
+} from '../passgen.js';
 
 describe('Phase 7 — Master Strength Analyzer', () => {
   it('detects "password" as critical dictionary word', () => {

@@ -25,6 +25,12 @@
 import { sha3_512Hex } from "./hash.ts";
 import { EMOJI_CODEPOINTS, type EmojiSetId } from "./emoji-data.ts";
 
+/* Re-exported because it is part of the public surface advertised by
+ * index.ts. The type is DECLARED in emoji-data.ts (it is the key type of the
+ * generated tables) and re-exported here so consumers import emoji concepts
+ * from one module rather than reaching into a generated data file. */
+export type { EmojiSetId };
+
 /** Metadata for one canonical emoji set. */
 export interface EmojiSetMeta {
   /** Set identifier. */

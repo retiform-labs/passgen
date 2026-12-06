@@ -2,8 +2,8 @@
  * Phase 3 — MCP Server Tests
  * Test tool execute functions directly (no transport-layer testing)
  */
-const { describe, it } = require('node:test');
-const assert = require('node:assert/strict');
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 
 // Dynamically import the ESM module to extract tools
 let tools = [];

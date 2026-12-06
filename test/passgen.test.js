@@ -1,11 +1,11 @@
-const { test, describe } = require('node:test');
-const assert = require('node:assert');
-const {
+import { test, describe } from 'node:test';
+import assert from 'node:assert';
+import {
   cyrb53, cyrb128, sfc32, sfc32Factory, sha3,
   rehash0, rehash1, extendWord,
   generatePassword, derivePassword, getSalt,
   EMOJI_UNICODE, SYMBOLS,
-} = require('../passgen.js');
+} from '../passgen.js';
 
 // ── Primitive Tests ───────────────────────────────────
 

@@ -2,14 +2,14 @@
  * Phase 2 — Security Hardening Tests
  * Delimiters, collision resistance, entropy metering, version param
  */
-const { describe, it } = require('node:test');
-const assert = require('node:assert/strict');
-const {
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
   generatePassword, derivePassword,
   buildHashSeed,
   estimateMasterEntropy, estimatePasswordEntropy, classifyStrength,
   buildAuditDigest,
-} = require('../passgen');
+} from '../passgen.js';
 
 describe('Phase 2: Delimiter / Collision Resistance', () => {
   it('version 2 changes output compared to version 1 for same inputs', () => {

@@ -3,8 +3,23 @@
 // Copyright (c) 2026 David Newman & Guan
 // License: MIT
 // Phase 2 — Security hardening: delimiters, entropy audit, version param, namespace hardening
+//
+// ── ESM MODULE ────────────────────────────────────────────────────────
+// This file is native ESM. require() is not a free identifier here; it
+// exists only because createRequire restores it for the bundled BIP-39
+// JSON asset. src/ is the successor TypeScript implementation and the
+// source of truth for 0.4.0 — this file is retained so the frozen v1/v2
+// derivation paths keep producing byte-identical output.
 
-const crypto = require('crypto');
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import https from 'node:https';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // ── Version ───────────────────────────────────────────
 // Version v1: legacy bare concatenation (backward compat)
@@ -1029,8 +1044,7 @@ function validateMnemonic(phrase) {
 // ── Diceware Master Generator ────────────────────────
 // Phase 7: CSPRNG-based passphrase generation
 
-const fs = require("fs");
-const path = require("path");
+// fs and path are imported at the top of this file (ESM).
 /**
  * loadDicewareWordlist — Load the EFF Large Wordlist (7776 words) from disk.
  * Reads eff_large_wordlist.txt, extracts the word column (tab-delimited).
@@ -1085,7 +1099,7 @@ function generateDicewareMaster(wordCount = 8) {
 // ── HIBP Breach Check (k-anonymity) ──────────────────
 // Phase 7: HaveIBeenPwned integration
 
-const https = require("https");
+// https is imported at the top of this file (ESM).
 
 /**
  * Check if a master secret has appeared in known data breaches.
@@ -1369,11 +1383,22 @@ function estimateEmojiPhraseEntropy(symbolCount, setIdentifier = 'emoji-1024') {
 
 // ── Entry ─────────────────────────────────────────────
 
-if (require.main === module) {
+// ESM equivalent of require.main === module. realpathSync reproduces the
+// CJS behaviour of resolving the bin symlink before comparing.
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
   main(process.argv);
 }
 
-module.exports = {
+export {
   generateSeedPhrase, validateMnemonic,
   generateEmojiPhrase, estimateEmojiPhraseEntropy,
   BIP39_WORDLIST, BIP39_CONFIG, EMOJI_SETS,

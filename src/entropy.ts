@@ -16,6 +16,20 @@
  */
 
 /**
+ * The one environment read this module performs.
+ *
+ * PASSGEN_ROUNDS lets an operator trade speed for the crack-time estimate. It
+ * is read defensively (guarded by `typeof process !== "undefined"`) because
+ * this module also runs in a browser, where `process` does not exist.
+ *
+ * Declared here rather than pulling in @types/node: the Node type surface would
+ * make `process` appear available throughout src/ and invite a real runtime
+ * error in the web build. One narrow ambient declaration, at the only site that
+ * needs it, keeps the isomorphic boundary visible.
+ */
+declare const process: { env: Record<string, string | undefined> } | undefined;
+
+/**
  * Estimated entropy of a master secret, in bits.
  *
  * The formula is `floor(len * log2(max(26, charSetSize)))`:

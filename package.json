@@ -1,5 +1,6 @@
 {
   "name": "@retiform/passgen",
+  "type": "module",
   "version": "0.3.6",
   "description": "Stateless deterministic passphrase generator",
   "main": "passgen.js",

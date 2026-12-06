@@ -1,10 +1,10 @@
-const { test, describe } = require('node:test');
-const assert = require('node:assert');
-const {
+import { test, describe } from 'node:test';
+import assert from 'node:assert';
+import {
   generateSeedPhrase,
   validateMnemonic,
   BIP39_WORDLIST,
-} = require('../passgen.js');
+} from '../passgen.js';
 
 // ── BIP-39 Test Vectors (official spec) ───────────────
 

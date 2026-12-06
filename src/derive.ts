@@ -33,7 +33,6 @@ import {
   buildSeedBytes,
   resolveVersion,
   DEFAULT_VERSION,
-  type SeedParts,
   type Version,
 } from "./encoding.ts";
 import {
@@ -42,7 +41,7 @@ import {
   rehash0,
   sfc32Factory,
 } from "./primitives.ts";
-import { EMOJI_CODEPOINTS, LEGACY_EMOJI_CPS, type EmojiSetId } from "./emoji-data.ts";
+import { LEGACY_EMOJI_CPS, type EmojiSetId } from "./emoji-data.ts";
 
 /* ------------------------------------------------------------- constants --- */
 

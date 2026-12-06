@@ -5,9 +5,9 @@
  * non-mutation, emoji-2048 structure with documented duplicates, salt
  * derivation consistency, and full E2E derivation round-trip.
  */
-const { describe, it } = require('node:test');
-const assert = require('node:assert/strict');
-const {
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
   derivePassword,
   generateDicewareMaster,
   generateSeedPhrase,
@@ -18,7 +18,7 @@ const {
   getSalt,
   sha3,
   EMOJI_SETS,
-} = require('../passgen.js');
+} from '../passgen.js';
 
 // ── T16: Diceware Fixes ───────────────────────────────
 
