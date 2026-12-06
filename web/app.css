@@ -1,0 +1,469 @@
+/* ============================================================================
+ * app.css — layout and components
+ * ============================================================================
+ *
+ * RULE: this file references design values ONLY as var(--token).
+ * There is no hex colour, no px/rem/em length, no ms, no font-family name,
+ * no cubic-bezier literal anywhere below. Every one of those lives in
+ * tokens.css. test/ts-web.test.ts proves it mechanically against the built
+ * page, so a literal that creeps in here turns the suite red.
+ *
+ * STRUCTURAL LITERALS ARE NOT VISUAL LITERALS, and the difference is stated
+ * rather than fudged: `0`, `1fr`, `100%`, `auto`, `none`, `solid`, `currentColor`
+ * and keyword values describe GEOMETRY RELATIONSHIPS, not design decisions. A
+ * brand pass does not want to retune `margin: 0`. Anything a brand would want
+ * to change IS a token.
+ * ==========================================================================*/
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-normal);
+  letter-spacing: var(--ls-normal);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--c-select-bg);
+  color: var(--c-select-text);
+}
+
+/* ------------------------------------------------------------------ page --- */
+
+.page {
+  width: 100%;
+  max-width: var(--w-page);
+  margin: 0 auto;
+  padding: var(--pad-page);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+
+.masthead {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--fs-display);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--ls-tight);
+}
+
+.title-mark {
+  color: var(--c-accent);
+}
+
+.tagline {
+  margin: 0;
+  max-width: var(--w-field-min);
+  color: var(--c-text-dim);
+  font-size: var(--fs-lead);
+  line-height: var(--lh-normal);
+}
+
+/* ----------------------------------------------------------------- panel --- */
+
+.panel {
+  background: var(--c-surface);
+  border: var(--border-w) solid var(--c-border);
+  border-radius: var(--radius-lg);
+  padding: var(--sp-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+  transition:
+    border-color var(--dur-base) var(--ease-std),
+    box-shadow var(--dur-base) var(--ease-std);
+}
+
+.panel:focus-within {
+  border-color: var(--c-border-str);
+  box-shadow: var(--shadow-md);
+}
+
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.panel-title {
+  margin: 0;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--ls-tight);
+}
+
+.panel-note {
+  margin: 0;
+  color: var(--c-text-faint);
+  font-size: var(--fs-caption);
+  letter-spacing: var(--ls-wide);
+  text-transform: uppercase;
+}
+
+/* ---------------------------------------------------------------- fields --- */
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--w-field-min), 1fr));
+  gap: var(--sp-4);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.field-label {
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-wide);
+  text-transform: uppercase;
+  color: var(--c-text-dim);
+}
+
+.field-hint {
+  margin: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-normal);
+  color: var(--c-text-faint);
+  letter-spacing: var(--ls-normal);
+  text-transform: none;
+  font-weight: var(--fw-regular);
+}
+
+.input,
+.select {
+  width: 100%;
+  padding: var(--sp-3) var(--sp-3);
+  background: var(--c-surface-alt);
+  color: var(--c-text);
+  border: var(--border-w) solid var(--c-border);
+  border-radius: var(--radius-md);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--ls-normal);
+  transition:
+    border-color var(--dur-fast) var(--ease-std),
+    box-shadow var(--dur-fast) var(--ease-std);
+}
+
+.input::placeholder {
+  color: var(--c-text-faint);
+  opacity: var(--op-veil);
+}
+
+.input:hover,
+.select:hover {
+  border-color: var(--c-border-str);
+}
+
+.input:focus,
+.select:focus,
+.btn:focus-visible {
+  outline: none;
+  border-color: var(--c-focus);
+  box-shadow: var(--shadow-focus);
+}
+
+.input:disabled,
+.select:disabled,
+.btn:disabled {
+  opacity: var(--op-disabled);
+  cursor: not-allowed;
+}
+
+.input--secret {
+  font-family: var(--font-mono);
+  letter-spacing: var(--ls-normal);
+}
+
+.select {
+  cursor: pointer;
+  appearance: none;
+}
+
+/* ------------------------------------------------------------- range/toggles --- */
+
+.range-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.range {
+  flex: 1 1 auto;
+  min-width: 0;
+  accent-color: var(--c-accent);
+  cursor: pointer;
+}
+
+.range-value {
+  flex: 0 0 auto;
+  min-width: var(--w-field-min);
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+  color: var(--c-text-dim);
+  text-align: right;
+}
+
+.toggle-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-5);
+}
+
+/* The toggles live in a fieldset for accessible grouping, but the browser
+   default fieldset chrome is not wanted. 0 is a structural literal, not a
+   design value: no brand pass retunes "no border". */
+.toggle-set {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  cursor: pointer;
+  padding: var(--sp-2) var(--sp-3);
+  border: var(--border-w) solid var(--c-border);
+  border-radius: var(--radius-pill);
+  background: var(--c-surface-alt);
+  font-size: var(--fs-body);
+  line-height: var(--lh-tight);
+  transition:
+    border-color var(--dur-fast) var(--ease-std),
+    background-color var(--dur-fast) var(--ease-std);
+}
+
+.toggle:hover {
+  border-color: var(--c-border-str);
+}
+
+.toggle:has(input:checked) {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.toggle:has(input:focus-visible) {
+  box-shadow: var(--shadow-focus);
+}
+
+.toggle input {
+  accent-color: var(--c-accent);
+  margin: 0;
+  cursor: pointer;
+}
+
+/* ---------------------------------------------------------------- output --- */
+
+.output {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.output-value {
+  display: block;
+  width: 100%;
+  min-height: var(--sp-8);
+  margin: 0;
+  padding: var(--sp-4);
+  background: var(--c-surface-alt);
+  border: var(--border-w) solid var(--c-border-str);
+  border-radius: var(--radius-md);
+  color: var(--c-text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-output);
+  line-height: var(--lh-normal);
+  letter-spacing: var(--ls-normal);
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.output-value--empty {
+  color: var(--c-text-faint);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+}
+
+.output-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.btn {
+  appearance: none;
+  padding: var(--sp-3) var(--sp-5);
+  background: var(--c-surface-alt);
+  color: var(--c-text);
+  border: var(--border-w) solid var(--c-border-str);
+  border-radius: var(--radius-md);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--ls-normal);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-std),
+    border-color var(--dur-fast) var(--ease-std),
+    color var(--dur-fast) var(--ease-std);
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--c-accent);
+}
+
+.btn--primary {
+  background: var(--c-accent);
+  color: var(--c-accent-text);
+  border-color: var(--c-accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.btn--primary:hover:not(:disabled) {
+  border-color: var(--c-focus);
+}
+
+.copy-state {
+  font-size: var(--fs-caption);
+  letter-spacing: var(--ls-wide);
+  text-transform: uppercase;
+  color: var(--c-ok);
+  opacity: var(--op-veil);
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+
+.copy-state--idle {
+  opacity: 0;
+}
+
+.copy-state--error {
+  color: var(--c-danger);
+}
+
+/* ----------------------------------------------------------------- notes --- */
+
+.notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-5);
+  border: var(--border-w) dashed var(--c-border);
+  border-radius: var(--radius-lg);
+  color: var(--c-text-dim);
+  font-size: var(--fs-body);
+  line-height: var(--lh-normal);
+}
+
+.notes-title {
+  margin: 0;
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-wide);
+  text-transform: uppercase;
+  color: var(--c-text);
+}
+
+.notes p {
+  margin: 0;
+}
+
+.notes code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  color: var(--c-text);
+  background: var(--c-surface-alt);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--sp-1);
+}
+
+.notes-list {
+  margin: 0;
+  padding-left: var(--sp-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+/* ------------------------------------------------------------------ foot --- */
+
+.foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding-top: var(--sp-4);
+  border-top: var(--border-w) solid var(--c-border);
+  color: var(--c-text-faint);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-normal);
+}
+
+.foot p {
+  margin: 0;
+}
+
+.foot a {
+  color: var(--c-text-dim);
+}
+
+.foot a:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+  border-radius: var(--radius-sm);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: var(--border-w);
+  height: var(--border-w);
+  margin: calc(var(--border-w) * -1);
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: var(--dur-fast);
+    animation-duration: var(--dur-fast);
+  }
+}

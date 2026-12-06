@@ -31,6 +31,25 @@ export default [
     },
   },
   {
+    /* The web build script. ESM by extension, and Node-only. */
+    files: ['web/**/*.mjs'],
+    languageOptions: {
+      sourceType: 'module',
+      ecmaVersion: 2022,
+      globals: {
+        ...globals.node,
+        console: 'readonly',
+        process: 'readonly',
+        Buffer: 'readonly',
+        URL: 'readonly',
+      },
+    },
+    rules: {
+      'no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+      'no-undef': 'error',
+    },
+  },
+  {
     files: ['test/**/*.js'],
     languageOptions: {
       globals: {

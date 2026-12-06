@@ -1,0 +1,168 @@
+/* ============================================================================
+ * tokens.css — THE DESIGN SOCKET
+ * ============================================================================
+ *
+ * Every visual decision the page makes lives in the single :root block below.
+ * app.css references ONLY var(--token) and contains zero literal visual values.
+ * That restriction is enforced mechanically by test/ts-web.test.ts, which parses
+ * the built <style> and fails on any hex colour or px length outside :root.
+ *
+ * TWO RULES, both load-bearing:
+ *
+ * 1. THE BRAND LAP IS A TOKEN SWAP, NOT A REWRITE. The values here are
+ *    PLACEHOLDERS — deliberately characterless. They exist to prove the socket
+ *    is complete, not to be good. A brand pass replaces values in this block
+ *    and touches nothing else. If a brand pass has to edit app.css, this file
+ *    failed at its one job.
+ *
+ * 2. PASSGEN IS ITS OWN IDENTITY. Not Mneme's crimson, not Cream Tray's sage.
+ *    The visual system is ported later, as a separate lap; until then the page
+ *    must not accidentally adopt a sibling's palette by copying it in.
+ *
+ * HOW TO SWAP A BRAND IN:
+ *   - colours      -> --c-*
+ *   - families     -> --font-*       (see the @font-face scaffold at the bottom)
+ *   - sizes        -> --fs-*, --lh-*, --ls-*, --fw-*
+ *   - rhythm       -> --sp-*, --radius-*, --border-w, --shadow-*
+ *   - motion       -> --dur-*, --ease-*
+ *   - page shape   -> --w-page, --w-field-min, --pad-page
+ *
+ * NO @font-face POINTS AT A URL IN THIS BUILD. See the scaffold at the bottom.
+ * ==========================================================================*/
+
+:root {
+  /* ---------------------------------------------------------------- colour --- */
+  /* Background and surfaces. Three levels, no more: a page that needs four
+     levels of elevation is a page whose hierarchy is not yet designed. */
+  --c-bg:           #0d0f12;   /* PLACEHOLDER */
+  --c-surface:      #15181d;   /* PLACEHOLDER */
+  --c-surface-alt:  #1c2027;   /* PLACEHOLDER */
+
+  /* Text, three weights of attention. */
+  --c-text:         #e8eaed;   /* PLACEHOLDER */
+  --c-text-dim:     #9aa0a8;   /* PLACEHOLDER */
+  --c-text-faint:   #6b727b;   /* PLACEHOLDER */
+
+  /* Lines. */
+  --c-border:       #262b33;   /* PLACEHOLDER */
+  --c-border-str:   #3a414b;   /* PLACEHOLDER */
+
+  /* Accent — the one colour the brand will actually own. */
+  --c-accent:       #7aa2c8;   /* PLACEHOLDER */
+  --c-accent-text:  #0d0f12;   /* PLACEHOLDER — text ON the accent */
+  --c-accent-soft:  #7aa2c822; /* PLACEHOLDER — alpha-tinted accent wash */
+
+  /* State. */
+  --c-focus:        #9dc0e0;   /* PLACEHOLDER */
+  --c-danger:       #d4796f;   /* PLACEHOLDER */
+  --c-ok:           #7fb08a;   /* PLACEHOLDER */
+
+  /* Selection. */
+  --c-select-bg:    #7aa2c855; /* PLACEHOLDER */
+  --c-select-text:  #e8eaed;   /* PLACEHOLDER */
+
+  /* Opacity stops. */
+  --op-disabled:    0.45;      /* PLACEHOLDER */
+  --op-veil:        0.7;       /* PLACEHOLDER */
+
+  /* ------------------------------------------------------------ typography --- */
+  /* The family socket. A brand pass replaces these two values after adding
+     @font-face rules; nothing in app.css needs to know which font it got. */
+  --font-sans:      system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;  /* PLACEHOLDER */
+  --font-mono:      ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; /* PLACEHOLDER */
+
+  /* Size scale. Fluid: the page has no media queries and no breakpoints, so
+     every size must be correct at every width. clamp() lives here, in the
+     socket, never in app.css. */
+  --fs-caption:     clamp(0.75rem, 0.72rem + 0.15vw, 0.8125rem);  /* PLACEHOLDER */
+  --fs-body:        clamp(0.875rem, 0.84rem + 0.2vw, 0.9375rem);  /* PLACEHOLDER */
+  --fs-lead:        clamp(1rem, 0.95rem + 0.3vw, 1.125rem);       /* PLACEHOLDER */
+  --fs-title:       clamp(1.25rem, 1.1rem + 0.7vw, 1.625rem);     /* PLACEHOLDER */
+  --fs-display:     clamp(1.75rem, 1.4rem + 1.6vw, 2.5rem);       /* PLACEHOLDER */
+  --fs-output:      clamp(1rem, 0.9rem + 0.55vw, 1.375rem);       /* PLACEHOLDER */
+
+  /* Weight. */
+  --fw-regular:     400;       /* PLACEHOLDER */
+  --fw-medium:      500;       /* PLACEHOLDER */
+  --fw-bold:        650;       /* PLACEHOLDER */
+
+  /* Leading. */
+  --lh-tight:       1.2;       /* PLACEHOLDER */
+  --lh-normal:      1.55;      /* PLACEHOLDER */
+
+  /* Tracking. */
+  --ls-tight:       -0.01em;   /* PLACEHOLDER */
+  --ls-normal:      0;         /* PLACEHOLDER */
+  --ls-wide:        0.08em;    /* PLACEHOLDER */
+
+  /* ----------------------------------------------------------------- space --- */
+  /* One scale, used for padding, gap and margin alike. */
+  --sp-1:           0.25rem;   /* PLACEHOLDER */
+  --sp-2:           0.5rem;    /* PLACEHOLDER */
+  --sp-3:           0.75rem;   /* PLACEHOLDER */
+  --sp-4:           1rem;      /* PLACEHOLDER */
+  --sp-5:           1.5rem;    /* PLACEHOLDER */
+  --sp-6:           2rem;      /* PLACEHOLDER */
+  --sp-7:           3rem;      /* PLACEHOLDER */
+  --sp-8:           4rem;      /* PLACEHOLDER */
+
+  /* ---------------------------------------------------------------- shape --- */
+  --radius-sm:      4px;       /* PLACEHOLDER */
+  --radius-md:      8px;       /* PLACEHOLDER */
+  --radius-lg:      14px;      /* PLACEHOLDER */
+  --radius-pill:    999px;     /* PLACEHOLDER */
+
+  --border-w:       1px;       /* PLACEHOLDER */
+
+  /* Shadows. Written whole, so app.css never assembles a literal from parts. */
+  --shadow-sm:      0 1px 2px #00000040;              /* PLACEHOLDER */
+  --shadow-md:      0 6px 24px -8px #00000070;        /* PLACEHOLDER */
+  --shadow-focus:   0 0 0 3px #9dc0e055;              /* PLACEHOLDER */
+
+  /* --------------------------------------------------------------- motion --- */
+  --dur-fast:       110ms;     /* PLACEHOLDER */
+  --dur-base:       180ms;     /* PLACEHOLDER */
+  --dur-slow:       320ms;     /* PLACEHOLDER */
+  --ease-std:       cubic-bezier(0.2, 0, 0.2, 1);  /* PLACEHOLDER */
+  --ease-out:       cubic-bezier(0.16, 1, 0.3, 1); /* PLACEHOLDER */
+
+  /* --------------------------------------------------------------- layout --- */
+  /* --w-page is the readable column; --w-field-min is the width below which the
+     two field columns collapse to one. Both are tokens so the brand can widen
+     the page without touching a rule. */
+  --w-page:         64rem;     /* PLACEHOLDER */
+  --w-field-min:    16rem;     /* PLACEHOLDER */
+  --pad-page:       clamp(1rem, 0.5rem + 3vw, 3rem);  /* PLACEHOLDER */
+
+  /* ------------------------------------------------------------ stacking --- */
+  --z-base:         0;         /* PLACEHOLDER */
+  --z-float:        10;        /* PLACEHOLDER */
+}
+
+/* ============================================================================
+ * FONT SOCKET — DELIBERATELY EMPTY IN THIS BUILD
+ * ============================================================================
+ *
+ * Self-hosted fonts arrive with the brand lap. No @font-face rule here points
+ * at any URL, because a URL in a stylesheet is a network request the moment a
+ * glyph is needed, and this page's whole promise is that it makes none.
+ *
+ * WHEN FONTS DO ARRIVE, this is the shape, and one detail matters:
+ *
+ *   @font-face {
+ *     font-family: "BrandSans";
+ *     src: url("../fonts/BrandSans.woff2") format("woff2");
+ *     font-weight: 400 700;
+ *     font-display: swap;
+ *   }
+ *
+ * ⚠️ A relative url() in CSS resolves against the STYLESHEET, not the page.
+ * In THIS build there is no stylesheet file — tokens.css and app.css are
+ * inlined into index.html — so url() would resolve against index.html. The
+ * moment they are split into real .css files, the same relative path resolves
+ * against a different directory. State the path once, at whatever depth the
+ * file really sits, and prefer a root-relative path so the depth cannot bite.
+ *
+ * Until then: --font-sans and --font-mono fall through to the system stack,
+ * which costs nothing, leaks nothing, and renders immediately.
+ * ==========================================================================*/

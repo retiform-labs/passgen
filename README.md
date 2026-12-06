@@ -516,6 +516,52 @@ covered by any version contract. **Use the MCP server or the CLI.**
 | `src/cli/` | The CLI (only place that touches fs/network) |
 | `src/node/` | Node-only extras, outside the isomorphic surface |
 | `mcp-server.mjs` | MCP server |
+| `web/` | The static single-file web page (**not shipped** — absent from `package.json` `files`) |
+
+---
+
+## Web page
+
+`web/` builds a single self-contained `index.html` that derives passwords in the
+browser. It is not part of the published package and is not built on install.
+
+```sh
+npm run build:web   # -> web/index.html
+```
+
+**The build is deterministic.** The same inputs produce byte-identical output,
+so the file can be verified rather than trusted:
+
+```
+sha256  9110f063572fa8ccaf649db371473a5719bf0aecf66b6eada1ea7bbe0f2a6718
+bytes   71795
+```
+
+Rebuild and compare — `sha256sum web/index.html`. If it differs from the line
+above, the file you have is not the file the source produces.
+
+### What the page guarantees, and how each is enforced
+
+| Claim | Enforced by |
+|---|---|
+| No network requests | A `Content-Security-Policy` meta tag with `default-src 'none'`, plus a test that scans the built page for network-capable literals |
+| Works offline | Everything is inlined; the test runs the shipped script in an empty `vm` sandbox with no `fetch`, no `window`, no `document` |
+| Reproducible | `test/ts-web.test.ts` builds twice and compares hashes, and also asserts the committed file matches a fresh build |
+| Derivation is correct | The frozen conformance vectors, driven through the **shipped** bundle rather than through `src/` |
+| The design is re-skinnable | Every visual value is a CSS custom property in one `:root` block; a test fails on any hex colour or `px` length outside it |
+
+### Design tokens
+
+`web/tokens.css` holds the entire visual identity as custom properties —
+colour, type scale, weights, leading, tracking, spacing, radii, borders,
+shadows, durations, easings, layout widths and stacking. `web/app.css` contains
+**no literal visual value**; it references tokens only. A rebrand is a swap of
+values in `tokens.css`, not a rewrite of the page.
+
+Fonts are **deliberately absent** in this build: no `@font-face` rule points at
+any URL, because a font URL is a network request the moment a glyph is needed.
+The scaffold for adding self-hosted fonts is a comment at the bottom of
+`tokens.css`.
 
 ---
 

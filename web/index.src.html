@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>passgen — deterministic passwords</title>
+<meta name="description" content="Stateless deterministic password derivation, computed entirely in your browser.">
+<!--
+  CONTENT-SECURITY-POLICY — the privacy claim, made structural.
+
+  default-src 'none' means the document may not load ANY subresource: no
+  script, no stylesheet, no font, no image from anywhere, no connect-src for
+  fetch/XHR/WebSocket, no favicon request. Everything this page needs is
+  already inside it, which is why the two inline permits below are enough.
+
+  A CSP is enforced by the browser, not promised by the author. If someone
+  later pastes a third-party script tag into this file, the page stops working rather
+  than silently phoning home — the failure is loud, which is what a guard
+  needs to be.
+-->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+<!-- An empty data: icon. Without this the browser requests /favicon.ico, which
+     is a network request nobody asked for and which a CSP would block anyway. -->
+<link rel="icon" href="data:,">
+<style>
+/*INLINE_CSS*/
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="masthead">
+    <h1 class="title">pass<span class="title-mark">gen</span></h1>
+    <p class="tagline">One master secret, one password per service, derived the same way every time — on your device, and nowhere else.</p>
+  </header>
+
+  <section class="panel" aria-labelledby="panel-title">
+    <div class="panel-head">
+      <h2 class="panel-title" id="panel-title">Derive</h2>
+      <p class="panel-note">runs locally</p>
+    </div>
+
+    <div class="field-grid">
+      <div class="field">
+        <label class="field-label" for="f-service">Service</label>
+        <input class="input" id="f-service" name="service" type="text" placeholder="github.com" autocomplete="off" spellcheck="false" autocapitalize="off">
+      </div>
+      <div class="field">
+        <label class="field-label" for="f-user">Identity</label>
+        <input class="input" id="f-user" name="user" type="text" placeholder="you@example.com" autocomplete="off" spellcheck="false" autocapitalize="off">
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="f-secret">Master secret</label>
+      <input class="input input--secret" id="f-secret" name="secret" type="password" placeholder="a long passphrase you can remember" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="secret-hint">
+      <p class="field-hint" id="secret-hint">Never leaves this page. Nothing is stored, so there is nothing to recover — if you forget it, the passwords are gone.</p>
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="f-length">Length</label>
+      <div class="range-row">
+        <input class="range" id="f-length" name="length" type="range" step="1">
+        <output class="range-value" id="f-length-value" for="f-length">64</output>
+      </div>
+      <p class="field-hint">16 to 128 characters. Longer is better; 32 is a reasonable floor for anything that matters.</p>
+    </div>
+
+    <fieldset class="toggle-row toggle-set">
+      <legend class="visually-hidden">Character options</legend>
+      <label class="toggle"><input type="checkbox" id="f-symbols"> Symbols</label>
+      <label class="toggle"><input type="checkbox" id="f-caps"> Capital letters</label>
+      <label class="toggle"><input type="checkbox" id="f-emoji"> Emoji</label>
+    </fieldset>
+
+    <div class="field">
+      <label class="field-label" for="f-version">Algorithm version</label>
+      <select class="select" id="f-version" name="version" aria-describedby="f-version-hint"></select>
+      <p class="field-hint" id="f-version-hint"></p>
+    </div>
+
+    <div class="output">
+      <label class="field-label" for="out">Password</label>
+      <code class="output-value output-value--empty" id="out" role="status" aria-live="polite">—</code>
+      <div class="output-actions">
+        <button class="btn btn--primary" id="copy" type="button" disabled>Copy</button>
+        <span class="copy-state copy-state--idle" id="copy-state" role="status" aria-live="polite"></span>
+      </div>
+      <p class="field-hint">Parameter digest: <code id="digest">—</code> — a hash of everything <em>except</em> your secret. Compare two devices to find which setting differs.</p>
+    </div>
+  </section>
+
+  <section class="notes" aria-labelledby="notes-title">
+    <h2 class="notes-title" id="notes-title">How this works, and how to verify it</h2>
+    <p>Every character below is computed by the JavaScript already inside this file, using the same library the <code>passgen</code> CLI and MCP server use. Nothing is transmitted, nothing is stored, and there is no server to transmit to.</p>
+    <ul class="notes-list">
+      <li><strong>The page makes no network requests.</strong> It is forbidden from doing so by the Content-Security-Policy in this file's <code>&lt;head&gt;</code> — <code>default-src 'none'</code>. No analytics, no fonts from a CDN, no telemetry.</li>
+      <li><strong>It works offline.</strong> Save this file, disconnect the network entirely, and open it again. Every password derives identically.</li>
+      <li><strong>It is reproducible.</strong> <code>npm run build:web</code> rebuilds this file from source deterministically — the same inputs produce byte-identical output. Compare <code>sha256sum index.html</code> against the hash recorded in the repository's README. If they differ, the file you are reading is not the file the source produces.</li>
+      <li><strong>Version 2 is why the selector exists.</strong> If you used passgen before 0.4.0, your passwords came from version 2. Version 3 is the default now and fixes a real defect: version 2 hashes inputs verbatim, so the same visible passphrase typed on macOS or iOS (which emit NFD) and on Android or Windows (which emit NFC) silently derives two different passwords. Pin version 2 to keep an old password; use version 3 for anything new.</li>
+    </ul>
+  </section>
+
+  <footer class="foot">
+    <p>MIT licensed. Part of <strong>Retiform Labs</strong>.</p>
+    <p>No cookies, no local storage, no session storage. Reloading the page forgets everything you typed.</p>
+  </footer>
+
+</main>
+<script>
+/*INLINE_JS*/
+</script>
+</body>
+</html>

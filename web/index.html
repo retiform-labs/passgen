@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>passgen — deterministic passwords</title>
+<meta name="description" content="Stateless deterministic password derivation, computed entirely in your browser.">
+<!--
+  CONTENT-SECURITY-POLICY — the privacy claim, made structural.
+
+  default-src 'none' means the document may not load ANY subresource: no
+  script, no stylesheet, no font, no image from anywhere, no connect-src for
+  fetch/XHR/WebSocket, no favicon request. Everything this page needs is
+  already inside it, which is why the two inline permits below are enough.
+
+  A CSP is enforced by the browser, not promised by the author. If someone
+  later pastes a third-party script tag into this file, the page stops working rather
+  than silently phoning home — the failure is loud, which is what a guard
+  needs to be.
+-->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+<!-- An empty data: icon. Without this the browser requests /favicon.ico, which
+     is a network request nobody asked for and which a CSP would block anyway. -->
+<link rel="icon" href="data:,">
+<style>
+/* ============================================================================
+ * tokens.css — THE DESIGN SOCKET
+ * ============================================================================
+ *
+ * Every visual decision the page makes lives in the single :root block below.
+ * app.css references ONLY var(--token) and contains zero literal visual values.
+ * That restriction is enforced mechanically by test/ts-web.test.ts, which parses
+ * the built <style> and fails on any hex colour or px length outside :root.
+ *
+ * TWO RULES, both load-bearing:
+ *
+ * 1. THE BRAND LAP IS A TOKEN SWAP, NOT A REWRITE. The values here are
+ *    PLACEHOLDERS — deliberately characterless. They exist to prove the socket
+ *    is complete, not to be good. A brand pass replaces values in this block
+ *    and touches nothing else. If a brand pass has to edit app.css, this file
+ *    failed at its one job.
+ *
+ * 2. PASSGEN IS ITS OWN IDENTITY. Not Mneme's crimson, not Cream Tray's sage.
+ *    The visual system is ported later, as a separate lap; until then the page
+ *    must not accidentally adopt a sibling's palette by copying it in.
+ *
+ * HOW TO SWAP A BRAND IN:
+ *   - colours      -> --c-*
+ *   - families     -> --font-*       (see the @font-face scaffold at the bottom)
+ *   - sizes        -> --fs-*, --lh-*, --ls-*, --fw-*
+ *   - rhythm       -> --sp-*, --radius-*, --border-w, --shadow-*
+ *   - motion       -> --dur-*, --ease-*
+ *   - page shape   -> --w-page, --w-field-min, --pad-page
+ *
+ * NO @font-face POINTS AT A URL IN THIS BUILD. See the scaffold at the bottom.
+ * ==========================================================================*/
+
+:root {
+  /* ---------------------------------------------------------------- colour --- */
+  /* Background and surfaces. Three levels, no more: a page that needs four
+     levels of elevation is a page whose hierarchy is not yet designed. */
+  --c-bg:           #0d0f12;   /* PLACEHOLDER */
+  --c-surface:      #15181d;   /* PLACEHOLDER */
+  --c-surface-alt:  #1c2027;   /* PLACEHOLDER */
+
+  /* Text, three weights of attention. */
+  --c-text:         #e8eaed;   /* PLACEHOLDER */
+  --c-text-dim:     #9aa0a8;   /* PLACEHOLDER */
+  --c-text-faint:   #6b727b;   /* PLACEHOLDER */
+
+  /* Lines. */
+  --c-border:       #262b33;   /* PLACEHOLDER */
+  --c-border-str:   #3a414b;   /* PLACEHOLDER */
+
+  /* Accent — the one colour the brand will actually own. */
+  --c-accent:       #7aa2c8;   /* PLACEHOLDER */
+  --c-accent-text:  #0d0f12;   /* PLACEHOLDER — text ON the accent */
+  --c-accent-soft:  #7aa2c822; /* PLACEHOLDER — alpha-tinted accent wash */
+
+  /* State. */
+  --c-focus:        #9dc0e0;   /* PLACEHOLDER */
+  --c-danger:       #d4796f;   /* PLACEHOLDER */
+  --c-ok:           #7fb08a;   /* PLACEHOLDER */
+
+  /* Selection. */
+  --c-select-bg:    #7aa2c855; /* PLACEHOLDER */
+  --c-select-text:  #e8eaed;   /* PLACEHOLDER */
+
+  /* Opacity stops. */
+  --op-disabled:    0.45;      /* PLACEHOLDER */
+  --op-veil:        0.7;       /* PLACEHOLDER */
+
+  /* ------------------------------------------------------------ typography --- */
+  /* The family socket. A brand pass replaces these two values after adding
+     @font-face rules; nothing in app.css needs to know which font it got. */
+  --font-sans:      system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;  /* PLACEHOLDER */
+  --font-mono:      ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; /* PLACEHOLDER */
+
+  /* Size scale. Fluid: the page has no media queries and no breakpoints, so
+     every size must be correct at every width. clamp() lives here, in the
+     socket, never in app.css. */
+  --fs-caption:     clamp(0.75rem, 0.72rem + 0.15vw, 0.8125rem);  /* PLACEHOLDER */
+  --fs-body:        clamp(0.875rem, 0.84rem + 0.2vw, 0.9375rem);  /* PLACEHOLDER */
+  --fs-lead:        clamp(1rem, 0.95rem + 0.3vw, 1.125rem);       /* PLACEHOLDER */
+  --fs-title:       clamp(1.25rem, 1.1rem + 0.7vw, 1.625rem);     /* PLACEHOLDER */
+  --fs-display:     clamp(1.75rem, 1.4rem + 1.6vw, 2.5rem);       /* PLACEHOLDER */
+  --fs-output:      clamp(1rem, 0.9rem + 0.55vw, 1.375rem);       /* PLACEHOLDER */
+
+  /* Weight. */
+  --fw-regular:     400;       /* PLACEHOLDER */
+  --fw-medium:      500;       /* PLACEHOLDER */
+  --fw-bold:        650;       /* PLACEHOLDER */
+
+  /* Leading. */
+  --lh-tight:       1.2;       /* PLACEHOLDER */
+  --lh-normal:      1.55;      /* PLACEHOLDER */
+
+  /* Tracking. */
+  --ls-tight:       -0.01em;   /* PLACEHOLDER */
+  --ls-normal:      0;         /* PLACEHOLDER */
+  --ls-wide:        0.08em;    /* PLACEHOLDER */
+
+  /* ----------------------------------------------------------------- space --- */
+  /* One scale, used for padding, gap and margin alike. */
+  --sp-1:           0.25rem;   /* PLACEHOLDER */
+  --sp-2:           0.5rem;    /* PLACEHOLDER */
+  --sp-3:           0.75rem;   /* PLACEHOLDER */
+  --sp-4:           1rem;      /* PLACEHOLDER */
+  --sp-5:           1.5rem;    /* PLACEHOLDER */
+  --sp-6:           2rem;      /* PLACEHOLDER */
+  --sp-7:           3rem;      /* PLACEHOLDER */
+  --sp-8:           4rem;      /* PLACEHOLDER */
+
+  /* ---------------------------------------------------------------- shape --- */
+  --radius-sm:      4px;       /* PLACEHOLDER */
+  --radius-md:      8px;       /* PLACEHOLDER */
+  --radius-lg:      14px;      /* PLACEHOLDER */
+  --radius-pill:    999px;     /* PLACEHOLDER */
+
+  --border-w:       1px;       /* PLACEHOLDER */
+
+  /* Shadows. Written whole, so app.css never assembles a literal from parts. */
+  --shadow-sm:      0 1px 2px #00000040;              /* PLACEHOLDER */
+  --shadow-md:      0 6px 24px -8px #00000070;        /* PLACEHOLDER */
+  --shadow-focus:   0 0 0 3px #9dc0e055;              /* PLACEHOLDER */
+
+  /* --------------------------------------------------------------- motion --- */
+  --dur-fast:       110ms;     /* PLACEHOLDER */
+  --dur-base:       180ms;     /* PLACEHOLDER */
+  --dur-slow:       320ms;     /* PLACEHOLDER */
+  --ease-std:       cubic-bezier(0.2, 0, 0.2, 1);  /* PLACEHOLDER */
+  --ease-out:       cubic-bezier(0.16, 1, 0.3, 1); /* PLACEHOLDER */
+
+  /* --------------------------------------------------------------- layout --- */
+  /* --w-page is the readable column; --w-field-min is the width below which the
+     two field columns collapse to one. Both are tokens so the brand can widen
+     the page without touching a rule. */
+  --w-page:         64rem;     /* PLACEHOLDER */
+  --w-field-min:    16rem;     /* PLACEHOLDER */
+  --pad-page:       clamp(1rem, 0.5rem + 3vw, 3rem);  /* PLACEHOLDER */
+
+  /* ------------------------------------------------------------ stacking --- */
+  --z-base:         0;         /* PLACEHOLDER */
+  --z-float:        10;        /* PLACEHOLDER */
+}
+
+/* ============================================================================
+ * FONT SOCKET — DELIBERATELY EMPTY IN THIS BUILD
+ * ============================================================================
+ *
+ * Self-hosted fonts arrive with the brand lap. No @font-face rule here points
+ * at any URL, because a URL in a stylesheet is a network request the moment a
+ * glyph is needed, and this page's whole promise is that it makes none.
+ *
+ * WHEN FONTS DO ARRIVE, this is the shape, and one detail matters:
+ *
+ *   @font-face {
+ *     font-family: "BrandSans";
+ *     src: url("../fonts/BrandSans.woff2") format("woff2");
+ *     font-weight: 400 700;
+ *     font-display: swap;
+ *   }
+ *
+ * ⚠️ A relative url() in CSS resolves against the STYLESHEET, not the page.
+ * In THIS build there is no stylesheet file — tokens.css and app.css are
+ * inlined into index.html — so url() would resolve against index.html. The
+ * moment they are split into real .css files, the same relative path resolves
+ * against a different directory. State the path once, at whatever depth the
+ * file really sits, and prefer a root-relative path so the depth cannot bite.
+ *
+ * Until then: --font-sans and --font-mono fall through to the system stack,
+ * which costs nothing, leaks nothing, and renders immediately.
+ * ==========================================================================*/
+
+/* ============================================================================
+ * app.css — layout and components
+ * ============================================================================
+ *
+ * RULE: this file references design values ONLY as var(--token).
+ * There is no hex colour, no px/rem/em length, no ms, no font-family name,
+ * no cubic-bezier literal anywhere below. Every one of those lives in
+ * tokens.css. test/ts-web.test.ts proves it mechanically against the built
+ * page, so a literal that creeps in here turns the suite red.
+ *
+ * STRUCTURAL LITERALS ARE NOT VISUAL LITERALS, and the difference is stated
+ * rather than fudged: `0`, `1fr`, `100%`, `auto`, `none`, `solid`, `currentColor`
+ * and keyword values describe GEOMETRY RELATIONSHIPS, not design decisions. A
+ * brand pass does not want to retune `margin: 0`. Anything a brand would want
+ * to change IS a token.
+ * ==========================================================================*/
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-normal);
+  letter-spacing: var(--ls-normal);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--c-select-bg);
+  color: var(--c-select-text);
+}
+
+/* ------------------------------------------------------------------ page --- */
+
+.page {
+  width: 100%;
+  max-width: var(--w-page);
+  margin: 0 auto;
+  padding: var(--pad-page);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+
+.masthead {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--fs-display);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--ls-tight);
+}
+
+.title-mark {
+  color: var(--c-accent);
+}
+
+.tagline {
+  margin: 0;
+  max-width: var(--w-field-min);
+  color: var(--c-text-dim);
+  font-size: var(--fs-lead);
+  line-height: var(--lh-normal);
+}
+
+/* ----------------------------------------------------------------- panel --- */
+
+.panel {
+  background: var(--c-surface);
+  border: var(--border-w) solid var(--c-border);
+  border-radius: var(--radius-lg);
+  padding: var(--sp-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+  transition:
+    border-color var(--dur-base) var(--ease-std),
+    box-shadow var(--dur-base) var(--ease-std);
+}
+
+.panel:focus-within {
+  border-color: var(--c-border-str);
+  box-shadow: var(--shadow-md);
+}
+
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.panel-title {
+  margin: 0;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--ls-tight);
+}
+
+.panel-note {
+  margin: 0;
+  color: var(--c-text-faint);
+  font-size: var(--fs-caption);
+  letter-spacing: var(--ls-wide);
+  text-transform: uppercase;
+}
+
+/* ---------------------------------------------------------------- fields --- */
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--w-field-min), 1fr));
+  gap: var(--sp-4);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.field-label {
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-wide);
+  text-transform: uppercase;
+  color: var(--c-text-dim);
+}
+
+.field-hint {
+  margin: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-normal);
+  color: var(--c-text-faint);
+  letter-spacing: var(--ls-normal);
+  text-transform: none;
+  font-weight: var(--fw-regular);
+}
+
+.input,
+.select {
+  width: 100%;
+  padding: var(--sp-3) var(--sp-3);
+  background: var(--c-surface-alt);
+  color: var(--c-text);
+  border: var(--border-w) solid var(--c-border);
+  border-radius: var(--radius-md);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--ls-normal);
+  transition:
+    border-color var(--dur-fast) var(--ease-std),
+    box-shadow var(--dur-fast) var(--ease-std);
+}
+
+.input::placeholder {
+  color: var(--c-text-faint);
+  opacity: var(--op-veil);
+}
+
+.input:hover,
+.select:hover {
+  border-color: var(--c-border-str);
+}
+
+.input:focus,
+.select:focus,
+.btn:focus-visible {
+  outline: none;
+  border-color: var(--c-focus);
+  box-shadow: var(--shadow-focus);
+}
+
+.input:disabled,
+.select:disabled,
+.btn:disabled {
+  opacity: var(--op-disabled);
+  cursor: not-allowed;
+}
+
+.input--secret {
+  font-family: var(--font-mono);
+  letter-spacing: var(--ls-normal);
+}
+
+.select {
+  cursor: pointer;
+  appearance: none;
+}
+
+/* ------------------------------------------------------------- range/toggles --- */
+
+.range-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.range {
+  flex: 1 1 auto;
+  min-width: 0;
+  accent-color: var(--c-accent);
+  cursor: pointer;
+}
+
+.range-value {
+  flex: 0 0 auto;
+  min-width: var(--w-field-min);
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+  color: var(--c-text-dim);
+  text-align: right;
+}
+
+.toggle-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-5);
+}
+
+/* The toggles live in a fieldset for accessible grouping, but the browser
+   default fieldset chrome is not wanted. 0 is a structural literal, not a
+   design value: no brand pass retunes "no border". */
+.toggle-set {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  cursor: pointer;
+  padding: var(--sp-2) var(--sp-3);
+  border: var(--border-w) solid var(--c-border);
+  border-radius: var(--radius-pill);
+  background: var(--c-surface-alt);
+  font-size: var(--fs-body);
+  line-height: var(--lh-tight);
+  transition:
+    border-color var(--dur-fast) var(--ease-std),
+    background-color var(--dur-fast) var(--ease-std);
+}
+
+.toggle:hover {
+  border-color: var(--c-border-str);
+}
+
+.toggle:has(input:checked) {
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+}
+
+.toggle:has(input:focus-visible) {
+  box-shadow: var(--shadow-focus);
+}
+
+.toggle input {
+  accent-color: var(--c-accent);
+  margin: 0;
+  cursor: pointer;
+}
+
+/* ---------------------------------------------------------------- output --- */
+
+.output {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.output-value {
+  display: block;
+  width: 100%;
+  min-height: var(--sp-8);
+  margin: 0;
+  padding: var(--sp-4);
+  background: var(--c-surface-alt);
+  border: var(--border-w) solid var(--c-border-str);
+  border-radius: var(--radius-md);
+  color: var(--c-text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-output);
+  line-height: var(--lh-normal);
+  letter-spacing: var(--ls-normal);
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.output-value--empty {
+  color: var(--c-text-faint);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+}
+
+.output-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.btn {
+  appearance: none;
+  padding: var(--sp-3) var(--sp-5);
+  background: var(--c-surface-alt);
+  color: var(--c-text);
+  border: var(--border-w) solid var(--c-border-str);
+  border-radius: var(--radius-md);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-tight);
+  letter-spacing: var(--ls-normal);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-std),
+    border-color var(--dur-fast) var(--ease-std),
+    color var(--dur-fast) var(--ease-std);
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--c-accent);
+}
+
+.btn--primary {
+  background: var(--c-accent);
+  color: var(--c-accent-text);
+  border-color: var(--c-accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.btn--primary:hover:not(:disabled) {
+  border-color: var(--c-focus);
+}
+
+.copy-state {
+  font-size: var(--fs-caption);
+  letter-spacing: var(--ls-wide);
+  text-transform: uppercase;
+  color: var(--c-ok);
+  opacity: var(--op-veil);
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+
+.copy-state--idle {
+  opacity: 0;
+}
+
+.copy-state--error {
+  color: var(--c-danger);
+}
+
+/* ----------------------------------------------------------------- notes --- */
+
+.notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-5);
+  border: var(--border-w) dashed var(--c-border);
+  border-radius: var(--radius-lg);
+  color: var(--c-text-dim);
+  font-size: var(--fs-body);
+  line-height: var(--lh-normal);
+}
+
+.notes-title {
+  margin: 0;
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-wide);
+  text-transform: uppercase;
+  color: var(--c-text);
+}
+
+.notes p {
+  margin: 0;
+}
+
+.notes code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  color: var(--c-text);
+  background: var(--c-surface-alt);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--sp-1);
+}
+
+.notes-list {
+  margin: 0;
+  padding-left: var(--sp-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+/* ------------------------------------------------------------------ foot --- */
+
+.foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding-top: var(--sp-4);
+  border-top: var(--border-w) solid var(--c-border);
+  color: var(--c-text-faint);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-normal);
+}
+
+.foot p {
+  margin: 0;
+}
+
+.foot a {
+  color: var(--c-text-dim);
+}
+
+.foot a:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+  border-radius: var(--radius-sm);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: var(--border-w);
+  height: var(--border-w);
+  margin: calc(var(--border-w) * -1);
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: var(--dur-fast);
+    animation-duration: var(--dur-fast);
+  }
+}
+
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="masthead">
+    <h1 class="title">pass<span class="title-mark">gen</span></h1>
+    <p class="tagline">One master secret, one password per service, derived the same way every time — on your device, and nowhere else.</p>
+  </header>
+
+  <section class="panel" aria-labelledby="panel-title">
+    <div class="panel-head">
+      <h2 class="panel-title" id="panel-title">Derive</h2>
+      <p class="panel-note">runs locally</p>
+    </div>
+
+    <div class="field-grid">
+      <div class="field">
+        <label class="field-label" for="f-service">Service</label>
+        <input class="input" id="f-service" name="service" type="text" placeholder="github.com" autocomplete="off" spellcheck="false" autocapitalize="off">
+      </div>
+      <div class="field">
+        <label class="field-label" for="f-user">Identity</label>
+        <input class="input" id="f-user" name="user" type="text" placeholder="you@example.com" autocomplete="off" spellcheck="false" autocapitalize="off">
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="f-secret">Master secret</label>
+      <input class="input input--secret" id="f-secret" name="secret" type="password" placeholder="a long passphrase you can remember" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="secret-hint">
+      <p class="field-hint" id="secret-hint">Never leaves this page. Nothing is stored, so there is nothing to recover — if you forget it, the passwords are gone.</p>
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="f-length">Length</label>
+      <div class="range-row">
+        <input class="range" id="f-length" name="length" type="range" step="1">
+        <output class="range-value" id="f-length-value" for="f-length">64</output>
+      </div>
+      <p class="field-hint">16 to 128 characters. Longer is better; 32 is a reasonable floor for anything that matters.</p>
+    </div>
+
+    <fieldset class="toggle-row toggle-set">
+      <legend class="visually-hidden">Character options</legend>
+      <label class="toggle"><input type="checkbox" id="f-symbols"> Symbols</label>
+      <label class="toggle"><input type="checkbox" id="f-caps"> Capital letters</label>
+      <label class="toggle"><input type="checkbox" id="f-emoji"> Emoji</label>
+    </fieldset>
+
+    <div class="field">
+      <label class="field-label" for="f-version">Algorithm version</label>
+      <select class="select" id="f-version" name="version" aria-describedby="f-version-hint"></select>
+      <p class="field-hint" id="f-version-hint"></p>
+    </div>
+
+    <div class="output">
+      <label class="field-label" for="out">Password</label>
+      <code class="output-value output-value--empty" id="out" role="status" aria-live="polite">—</code>
+      <div class="output-actions">
+        <button class="btn btn--primary" id="copy" type="button" disabled>Copy</button>
+        <span class="copy-state copy-state--idle" id="copy-state" role="status" aria-live="polite"></span>
+      </div>
+      <p class="field-hint">Parameter digest: <code id="digest">—</code> — a hash of everything <em>except</em> your secret. Compare two devices to find which setting differs.</p>
+    </div>
+  </section>
+
+  <section class="notes" aria-labelledby="notes-title">
+    <h2 class="notes-title" id="notes-title">How this works, and how to verify it</h2>
+    <p>Every character below is computed by the JavaScript already inside this file, using the same library the <code>passgen</code> CLI and MCP server use. Nothing is transmitted, nothing is stored, and there is no server to transmit to.</p>
+    <ul class="notes-list">
+      <li><strong>The page makes no network requests.</strong> It is forbidden from doing so by the Content-Security-Policy in this file's <code>&lt;head&gt;</code> — <code>default-src 'none'</code>. No analytics, no fonts from a CDN, no telemetry.</li>
+      <li><strong>It works offline.</strong> Save this file, disconnect the network entirely, and open it again. Every password derives identically.</li>
+      <li><strong>It is reproducible.</strong> <code>npm run build:web</code> rebuilds this file from source deterministically — the same inputs produce byte-identical output. Compare <code>sha256sum index.html</code> against the hash recorded in the repository's README. If they differ, the file you are reading is not the file the source produces.</li>
+      <li><strong>Version 2 is why the selector exists.</strong> If you used passgen before 0.4.0, your passwords came from version 2. Version 3 is the default now and fixes a real defect: version 2 hashes inputs verbatim, so the same visible passphrase typed on macOS or iOS (which emit NFD) and on Android or Windows (which emit NFC) silently derives two different passwords. Pin version 2 to keep an old password; use version 3 for anything new.</li>
+    </ul>
+  </section>
+
+  <footer class="foot">
+    <p>MIT licensed. Part of <strong>Retiform Labs</strong>.</p>
+    <p>No cookies, no local storage, no session storage. Reloading the page forgets everything you typed.</p>
+  </footer>
+
+</main>
+<script>
+"use strict";(()=>{var m1=["0000000000000001","0000000000008082","800000000000808a","8000000080008000","000000000000808b","0000000080000001","8000000080008081","8000000000008009","000000000000008a","0000000000000088","0000000080008009","000000008000000a","000000008000808b","800000000000008b","8000000000008089","8000000000008003","8000000000008002","8000000000000080","000000000000800a","800000008000000a","8000000080008081","8000000000008080","0000000080000001","8000000080008008"],J=new Uint32Array(24),Y=new Uint32Array(24);for(let F=0;F<24;F++){let r=m1[F];Y[F]=parseInt(r.slice(0,8),16)>>>0,J[F]=parseInt(r.slice(8,16),16)>>>0}var p1=[[0,36,3,41,18],[1,44,10,45,2],[62,6,43,15,61],[28,55,25,21,56],[27,20,39,8,14]];function _(F){let r=new Uint32Array(10),t=new Uint32Array(50);for(let n=0;n<24;n++){for(let e=0;e<5;e++)r[2*e]=F[2*e]^F[2*(e+5)]^F[2*(e+10)]^F[2*(e+15)]^F[2*(e+20)],r[2*e+1]=F[2*e+1]^F[2*(e+5)+1]^F[2*(e+10)+1]^F[2*(e+15)+1]^F[2*(e+20)+1];for(let e=0;e<5;e++){let o=(e+4)%5,i=(e+1)%5,l=r[2*i],s=r[2*i+1],a=(l<<1|s>>>31)>>>0,m=(s<<1|l>>>31)>>>0,d=r[2*o]^a,A=r[2*o+1]^m;for(let p=0;p<5;p++)F[2*(e+5*p)]^=d,F[2*(e+5*p)+1]^=A}for(let e=0;e<5;e++)for(let o=0;o<5;o++){let i=e+5*o,l=o+5*((2*e+3*o)%5),s=p1[e][o],a=F[2*i],m=F[2*i+1],d,A;if(s===0)d=a,A=m;else if(s<32)d=(a<<s|m>>>32-s)>>>0,A=(m<<s|a>>>32-s)>>>0;else if(s===32)d=m,A=a;else{let p=s-32;d=(m<<p|a>>>32-p)>>>0,A=(a<<p|m>>>32-p)>>>0}t[2*l]=d,t[2*l+1]=A}for(let e=0;e<5;e++)for(let o=0;o<5;o++){let i=o+5*e,l=(o+1)%5+5*e,s=(o+2)%5+5*e;F[2*i]=(t[2*i]^~t[2*l]&t[2*s])>>>0,F[2*i+1]=(t[2*i+1]^~t[2*l+1]&t[2*s+1])>>>0}F[0]=(F[0]^J[n])>>>0,F[1]=(F[1]^Y[n])>>>0}}function A1(F,r,t){let n=new Uint32Array(50),e=Math.floor(t.length/F),o=t.length-e*F;for(let a=0;a<e;a++)G(n,t,a*F,F),_(n);let i=new Uint8Array(F);i.set(t.subarray(e*F,t.length)),i[o]^=6,i[F-1]^=128,G(n,i,0,F),_(n);let l=new Uint8Array(r),s=0;for(;;){let a=Math.min(F,r-s);if(B1(n,l,s,a),s+=a,s>=r)break;_(n)}return l}function G(F,r,t,n){for(let e=0;e<n;e++){let o=e>>>3,i=(e&7)<<3,l=r[t+e];i<32?F[2*o]^=l<<i>>>0:F[2*o+1]^=l<<i-32>>>0}}function B1(F,r,t,n){for(let e=0;e<n;e++){let o=e>>>3,i=(e&7)<<3;r[t+e]=i<32?F[2*o]>>>i&255:F[2*o+1]>>>i-32&255}}var E1=136;function w(F){return A1(E1,32,f1(F))}var _1=new Uint32Array([1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298]);function B(F){let r=[];for(let t=0;t<F.length;t++){let n=F.charCodeAt(t);if(n>=55296&&n<=56319){let e=t+1<F.length?F.charCodeAt(t+1):0;e>=56320&&e<=57343?(n=65536+(n-55296<<10)+(e-56320),t++):n=65533}else n>=56320&&n<=57343&&(n=65533);n<128?r.push(n):n<2048?r.push(192|n>>>6,128|n&63):n<65536?r.push(224|n>>>12,128|n>>>6&63,128|n&63):r.push(240|n>>>18,128|n>>>12&63,128|n>>>6&63,128|n&63)}return Uint8Array.from(r)}function f1(F){return typeof F=="string"?B(F):F}function x(F){let r="";for(let t=0;t<F.length;t++)r+=F[t]<16?"0"+F[t].toString(16):F[t].toString(16);return r}function E(F){return F instanceof Uint8Array?x(w(F)):x(w(B(typeof F=="string"?F:String(F))))}var v=3;function K(F){return String(F??"").normalize("NFC")}function h(F){let r=B(K(F)),t=new Uint8Array(4+r.length);return t[0]=r.length>>>24&255,t[1]=r.length>>>16&255,t[2]=r.length>>>8&255,t[3]=r.length&255,t.set(r,4),t}function h1(F){let r=0;for(let e of F)r+=e.length;let t=new Uint8Array(r),n=0;for(let e of F)t.set(e,n),n+=e.length;return t}function I(F,r){let{uri:t,user:n,secret:e,salt:o}=F;if(r===1)return B(`${t}${n}${e}${o}`);if(r===2){let l=String(t||""),s=String(n||""),a=String(e||""),m=String(o);return B(`	${l}\0${s}\0${a}\0${m}`)}let i=F.context??"";return h1([B("v3\0"),h(t),h(n),h(e),h(o),h(i)])}function X(F){if(F===1||F===2||F===3)return F;throw new RangeError(`Unsupported derivation version: ${String(F)}. Expected 1, 2 or 3.`)}function L(F){return F===void 0?v:X(F)}function Z(F){if(typeof F=="bigint")throw new TypeError("Cannot convert a BigInt to a number implicitly");return Number(F)|0}function k(F,r=2654435769){let t=Z(r),n=3735928559^t,e=1103547991^t;for(let o=0;o<F.length;o++){let i=F.charCodeAt(o);n=Math.imul(n^i,2654435761),e=Math.imul(e^i,1597334677)}return n=Math.imul(n^n>>>16,2246822507)^Math.imul(e^e>>>13,3266489909),e=Math.imul(e^e>>>16,2246822507)^Math.imul(n^n>>>13,3266489909),4294967296*(2097151&e)+(n>>>0)}function Q(F,r=[0,0,0,0]){let[t,n,e,o]=r,i=1779033703^t,l=3144134277^n,s=1013904242^e,a=2773480762^o;for(let m=0;m<F.length;m++){let d=F.charCodeAt(m);i=l^Math.imul(i^d,597399067),l=s^Math.imul(l^d,2869860233),s=a^Math.imul(s^d,951274213),a=i^Math.imul(a^d,2716044179)}return i=Math.imul(s^i>>>18,597399067),l=Math.imul(a^l>>>22,2869860233),s=Math.imul(i^s>>>17,951274213),a=Math.imul(l^a>>>19,2716044179),[(i^l^s^a)>>>0,(l^i)>>>0,(s^i)>>>0,(a^i)>>>0]}function F1(F,r,t,n){return function(){F>>>=0,r>>>=0,t>>>=0,n>>>=0;let o=F+r|0;return F=r^r>>>9,r=t+(t<<3)|0,t=t<<21|t>>>11,n=n+1|0,o=o+n|0,t=t+o|0,(o>>>0)/4294967296}}function C(F=0){let[r,t,n,e]=Q(String(F));return F1(r,t,n,e)}function O(F,r,t){if(r<=0)return[];let n=[t(F)];if(r===1)return n;for(let e=1;e<r;e++)n.push(t(n[e-1]));return n}function T(F,r,t,n){let e=F,o=1;for(;e.length<t;){let i=n(r+String(o));e+=BigInt("0x"+i).toString(36),o++}return e}var g1=["1F332","1F333","1F334","1F335","1F337","1F338","1F339","1F33A","1F33B","1F33C","1F33D","1F33E","1F33F","1F340","1F341","1F342","1F343","1F344","1F347","1F348","1F349","1F34A","1F34B","1F34C","1F34D","1F34E","1F34F","1F350","1F351","1F352","1F353","1F354","1F355","1F356","1F357","1F358","1F359","1F35A","1F35B","1F35C","1F35D","1F35E","1F35F","1F360","1F361","1F362","1F363","1F364","1F365","1F366","1F367","1F368","1F369","1F36A","1F36B","1F36C","1F36D","1F36E","1F36F","1F370","1F371","1F372","1F373","1F374","1F375","1F376","1F377","1F378","1F379","1F37A","1F37B","1F37C","1F37E","1F37F","1F380","1F381","1F382","1F383","1F384","1F385","1F386","1F387","1F388","1F389","1F38A","1F38B","1F38C","1F38D","1F38E","1F38F","1F390","1F391","1F392","1F393","1F3A0","1F3A1","1F3A2","1F3A3","1F3A4","1F3A5","1F3A6","1F3A7","1F3A8","1F3A9","1F3AA","1F3AB","1F3AC","1F3AD","1F3AE","1F3AF","1F3B0","1F3B1","1F3B2","1F3B3","1F3B4","1F3B5","1F3B6","1F3B7","1F3B8","1F3B9","1F3BA","1F3BB","1F3BC","1F3BD","1F3BE","1F3BF","1F3C0","1F3C1","1F400","1F401","1F402","1F403","1F404","1F405","1F406","1F407","1F408","1F409","1F40A","1F40B","1F40C","1F40D","1F40E","1F40F","1F410","1F411","1F412","1F413","1F414","1F415","1F416","1F417","1F418","1F419","1F41A","1F41B","1F41C","1F41D","1F41E","1F41F","1F420","1F421","1F422","1F423","1F424","1F425","1F426","1F427","1F428","1F429","1F42A","1F42B","1F42C","1F42D","1F42E","1F42F","1F430","1F431","1F432","1F433","1F434","1F435","1F436","1F437","1F438","1F439","1F43A","1F43B","1F43C","1F43D","1F43E","1F440","1F441","1F442","1F443","1F444","1F445","1F446","1F447","1F448","1F449","1F44A","1F44B","1F44C","1F44D","1F44E","1F44F","1F450","1F451","1F452","1F453","1F454","1F455","1F456","1F457","1F458","1F459","1F45A","1F45B","1F45C","1F45D","1F45E","1F45F","1F460","1F461","1F462","1F463","1F464","1F465","1F466","1F467","1F468","1F469","1F46A","1F46B","1F46C","1F46D","1F46E","1F46F","1F470","1F471","1F472","1F473","1F474","1F475","1F476","1F477","1F478","1F479","1F47A","1F47B","1F47C","1F47D","1F47E","1F47F","1F480"],y1=["1F332","1F333","1F334","1F335","1F337","1F338","1F339","1F33A","1F33B","1F33C","1F33D","1F33E","1F33F","1F340","1F341","1F342","1F343","1F344","1F347","1F348","1F349","1F34A","1F34B","1F34C","1F34D","1F34E","1F34F","1F350","1F351","1F352","1F353","1F354","1F355","1F356","1F357","1F358","1F359","1F35A","1F35B","1F35C","1F35D","1F35E","1F35F","1F360","1F361","1F362","1F363","1F364","1F365","1F366","1F367","1F368","1F369","1F36A","1F36B","1F36C","1F36D","1F36E","1F36F","1F370","1F371","1F372","1F373","1F374","1F375","1F376","1F377","1F378","1F379","1F37A","1F37B","1F37C","1F37E","1F37F","1F380","1F381","1F382","1F383","1F384","1F385","1F386","1F387","1F388","1F389","1F38A","1F38B","1F38C","1F38D","1F38E","1F38F","1F390","1F391","1F392","1F393","1F3A0","1F3A1","1F3A2","1F3A3","1F3A4","1F3A5","1F3A6","1F3A7","1F3A8","1F3A9","1F3AA","1F3AB","1F3AC","1F3AD","1F3AE","1F3AF","1F3B0","1F3B1","1F3B2","1F3B3","1F3B4","1F3B5","1F3B6","1F3B7","1F3B8","1F3B9","1F3BA","1F3BB","1F3BC","1F3BD","1F3BE","1F3BF","1F3C0","1F3C1","1F400","1F401","1F402","1F403","1F404","1F405","1F406","1F407","1F408","1F409","1F40A","1F40B","1F40C","1F40D","1F40E","1F40F","1F410","1F411","1F412","1F413","1F414","1F415","1F416","1F417","1F418","1F419","1F41A","1F41B","1F41C","1F41D","1F41E","1F41F","1F420","1F421","1F422","1F423","1F424","1F425","1F426","1F427","1F428","1F429","1F42A","1F42B","1F42C","1F42D","1F42E","1F42F","1F430","1F431","1F432","1F433","1F434","1F435","1F436","1F437","1F438","1F439","1F43A","1F43B","1F43C","1F43D","1F43E","1F440","1F441","1F442","1F443","1F444","1F445","1F446","1F447","1F448","1F449","1F44A","1F44B","1F44C","1F44D","1F44E","1F44F","1F450","1F451","1F452","1F453","1F454","1F455","1F456","1F457","1F458","1F459","1F45A","1F45B","1F45C","1F45D","1F45E","1F45F","1F460","1F461","1F462","1F463","1F464","1F465","1F466","1F467","1F468","1F469","1F46A","1F46B","1F46C","1F46D","1F46E","1F46F","1F470","1F471","1F472","1F473","1F474","1F475","1F476","1F477","1F478","1F479","1F47A","1F47B","1F47C","1F47D","1F47E","1F47F","1F480","1F481","1F482","1F483","1F484","1F485","1F486","1F487","1F488","1F489","1F48A","1F48B","1F48C","1F48D","1F48E","1F48F","1F490","1F491","1F492","1F493","1F494","1F495","1F496","1F497","1F498","1F499","1F49A","1F49B","1F49C","1F49D","1F49E","1F49F","1F4A0","1F4A1","1F4A2","1F4A3","1F4A4","1F4A5","1F4A6","1F4A7","1F4A8","1F4A9","1F4AA","1F4AB","1F4AC","1F4AD","1F4AE","1F4AF","1F4B0","1F4B1","1F4B2","1F4B3","1F4B4","1F4B5","1F4B6","1F4B7","1F4B8","1F4B9","1F4BA","1F4BB","1F4BC","1F4BD","1F4BE","1F4BF","1F4C0","1F4C1","1F4C2","1F4C3","1F4C4","1F4C5","1F4C6","1F4C7","1F4C8","1F4C9","1F4CA","1F4CB","1F4CC","1F4CD","1F4CE","1F4CF","1F4D0","1F4D1","1F4D2","1F4D3","1F4D4","1F4D5","1F4D6","1F4D7","1F4D8","1F4D9","1F4DA","1F4DB","1F4DC","1F4DD","1F4DE","1F4DF","1F4E0","1F4E1","1F4E2","1F4E3","1F4E4","1F4E5","1F4E6","1F4E7","1F4E8","1F4E9","1F4EA","1F4EB","1F4EC","1F4ED","1F4EE","1F4EF","1F4F0","1F4F1","1F4F2","1F4F3","1F4F4","1F4F5","1F4F6","1F4F7","1F4F8","1F4F9","1F4FA","1F4FB","1F4FC","1F4FF","1F500","1F501","1F502","1F503","1F504","1F505","1F506","1F507","1F508","1F509","1F50A","1F50B","1F50C","1F50D","1F50E","1F50F","1F510","1F511","1F512","1F513","1F514","1F515","1F516","1F517","1F518","1F519","1F51A","1F51B","1F51C","1F51D","1F51E","1F51F","1F520","1F521","1F522","1F523","1F524","1F525","1F526","1F527","1F528","1F529","1F52A","1F52B","1F52C","1F52D","1F52E","1F52F","1F530","1F531","1F532","1F533","1F534","1F535","1F536","1F537","1F538","1F539","1F53A","1F53B","1F53C","1F53D","1F54B","1F54C","1F54D","1F54E","1F550","1F551","1F552","1F553","1F554","1F555","1F556","1F557","1F558","1F559","1F55A","1F55B","1F55C","1F55D","1F55E","1F55F","1F560","1F561","1F562","1F563","1F564","1F565","1F566","1F567","1F5FB","1F5FC","1F5FD","1F5FE","1F5FF","1F600","1F601","1F602","1F603","1F604","1F605","1F606","1F607","1F608","1F609","1F60A","1F60B","1F60C","1F60D","1F60E","1F60F","1F610","1F611","1F612","1F613","1F614","1F615","1F616","1F617","1F618","1F619","1F61A","1F61B","1F61C","1F61D","1F61E","1F61F","1F620","1F621","1F622","1F623"],C1=["1F332","1F333","1F334","1F335","1F337","1F338","1F339","1F33A","1F33B","1F33C","1F33D","1F33E","1F33F","1F340","1F341","1F342","1F343","1F344","1F347","1F348","1F349","1F34A","1F34B","1F34C","1F34D","1F34E","1F34F","1F350","1F351","1F352","1F353","1F354","1F355","1F356","1F357","1F358","1F359","1F35A","1F35B","1F35C","1F35D","1F35E","1F35F","1F360","1F361","1F362","1F363","1F364","1F365","1F366","1F367","1F368","1F369","1F36A","1F36B","1F36C","1F36D","1F36E","1F36F","1F370","1F371","1F372","1F373","1F374","1F375","1F376","1F377","1F378","1F379","1F37A","1F37B","1F37C","1F37E","1F37F","1F380","1F381","1F382","1F383","1F384","1F385","1F386","1F387","1F388","1F389","1F38A","1F38B","1F38C","1F38D","1F38E","1F38F","1F390","1F391","1F392","1F393","1F3A0","1F3A1","1F3A2","1F3A3","1F3A4","1F3A5","1F3A6","1F3A7","1F3A8","1F3A9","1F3AA","1F3AB","1F3AC","1F3AD","1F3AE","1F3AF","1F3B0","1F3B1","1F3B2","1F3B3","1F3B4","1F3B5","1F3B6","1F3B7","1F3B8","1F3B9","1F3BA","1F3BB","1F3BC","1F3BD","1F3BE","1F3BF","1F3C0","1F3C1","1F400","1F401","1F402","1F403","1F404","1F405","1F406","1F407","1F408","1F409","1F40A","1F40B","1F40C","1F40D","1F40E","1F40F","1F410","1F411","1F412","1F413","1F414","1F415","1F416","1F417","1F418","1F419","1F41A","1F41B","1F41C","1F41D","1F41E","1F41F","1F420","1F421","1F422","1F423","1F424","1F425","1F426","1F427","1F428","1F429","1F42A","1F42B","1F42C","1F42D","1F42E","1F42F","1F430","1F431","1F432","1F433","1F434","1F435","1F436","1F437","1F438","1F439","1F43A","1F43B","1F43C","1F43D","1F43E","1F440","1F441","1F442","1F443","1F444","1F445","1F446","1F447","1F448","1F449","1F44A","1F44B","1F44C","1F44D","1F44E","1F44F","1F450","1F451","1F452","1F453","1F454","1F455","1F456","1F457","1F458","1F459","1F45A","1F45B","1F45C","1F45D","1F45E","1F45F","1F460","1F461","1F462","1F463","1F464","1F465","1F466","1F467","1F468","1F469","1F46A","1F46B","1F46C","1F46D","1F46E","1F46F","1F470","1F471","1F472","1F473","1F474","1F475","1F476","1F477","1F478","1F479","1F47A","1F47B","1F47C","1F47D","1F47E","1F47F","1F480","1F481","1F482","1F483","1F484","1F485","1F486","1F487","1F488","1F489","1F48A","1F48B","1F48C","1F48D","1F48E","1F48F","1F490","1F491","1F492","1F493","1F494","1F495","1F496","1F497","1F498","1F499","1F49A","1F49B","1F49C","1F49D","1F49E","1F49F","1F4A0","1F4A1","1F4A2","1F4A3","1F4A4","1F4A5","1F4A6","1F4A7","1F4A8","1F4A9","1F4AA","1F4AB","1F4AC","1F4AD","1F4AE","1F4AF","1F4B0","1F4B1","1F4B2","1F4B3","1F4B4","1F4B5","1F4B6","1F4B7","1F4B8","1F4B9","1F4BA","1F4BB","1F4BC","1F4BD","1F4BE","1F4BF","1F4C0","1F4C1","1F4C2","1F4C3","1F4C4","1F4C5","1F4C6","1F4C7","1F4C8","1F4C9","1F4CA","1F4CB","1F4CC","1F4CD","1F4CE","1F4CF","1F4D0","1F4D1","1F4D2","1F4D3","1F4D4","1F4D5","1F4D6","1F4D7","1F4D8","1F4D9","1F4DA","1F4DB","1F4DC","1F4DD","1F4DE","1F4DF","1F4E0","1F4E1","1F4E2","1F4E3","1F4E4","1F4E5","1F4E6","1F4E7","1F4E8","1F4E9","1F4EA","1F4EB","1F4EC","1F4ED","1F4EE","1F4EF","1F4F0","1F4F1","1F4F2","1F4F3","1F4F4","1F4F5","1F4F6","1F4F7","1F4F8","1F4F9","1F4FA","1F4FB","1F4FC","1F4FF","1F500","1F501","1F502","1F503","1F504","1F505","1F506","1F507","1F508","1F509","1F50A","1F50B","1F50C","1F50D","1F50E","1F50F","1F510","1F511","1F512","1F513","1F514","1F515","1F516","1F517","1F518","1F519","1F51A","1F51B","1F51C","1F51D","1F51E","1F51F","1F520","1F521","1F522","1F523","1F524","1F525","1F526","1F527","1F528","1F529","1F52A","1F52B","1F52C","1F52D","1F52E","1F52F","1F530","1F531","1F532","1F533","1F534","1F535","1F536","1F537","1F538","1F539","1F53A","1F53B","1F53C","1F53D","1F54B","1F54C","1F54D","1F54E","1F550","1F551","1F552","1F553","1F554","1F555","1F556","1F557","1F558","1F559","1F55A","1F55B","1F55C","1F55D","1F55E","1F55F","1F560","1F561","1F562","1F563","1F564","1F565","1F566","1F567","1F5FB","1F5FC","1F5FD","1F5FE","1F5FF","1F600","1F601","1F602","1F603","1F604","1F605","1F606","1F607","1F608","1F609","1F60A","1F60B","1F60C","1F60D","1F60E","1F60F","1F610","1F611","1F612","1F613","1F614","1F615","1F616","1F617","1F618","1F619","1F61A","1F61B","1F61C","1F61D","1F61E","1F61F","1F620","1F621","1F622","1F623","1F624","1F625","1F626","1F627","1F628","1F629","1F62A","1F62B","1F62C","1F62D","1F62E","1F62F","1F630","1F631","1F632","1F633","1F634","1F635","1F636","1F637","1F638","1F639","1F63A","1F63B","1F63C","1F63D","1F63E","1F63F","1F640","1F641","1F642","1F643","1F644","1F645","1F646","1F647","1F648","1F649","1F64A","1F64B","1F64C","1F64D","1F64E","1F64F","26A7","2626","2638","262A","262E","262F","2604","2603","2615","2693","26FD","26FA","26F7","26F9","2648","2649","264A","264B","264C","264D","264E","264F","2650","2651","2652","2653","26CE","26AB","26AA","2764","27A1","26F3","1F3D3","1F3F8","1F3D2","1F3D1","1F3CF","1F3C2","26C5","2601","2600","26A1","2744","26C4","1F3E0","1F3E1","1F3E2","1F3E3","1F3E4","1F3E5","1F3E6","1F3E8","1F3E9","1F3EA","1F3EB","1F3EC","1F3ED","1F3EF","1F3F0","1F680","1F681","1F682","1F68C","1F68E","1F690","1F691","1F692","1F693","1F695","1F697","1F699","1F69A","1F6F5","1F6B2","26CF","2692","1F6E0","26D3","260E","1F5F3","2709","2702","270F","2712","1F56F","1F6E1","1F3D4","26F0","1F30B","1F332","1F333","1F334","1F335","1F337","1F338","1F339","1F33A","1F33B","1F33C","1F33D","1F33E","1F33F","1F340","1F341","1F342","1F343","1F344","1F347","1F348","1F349","1F34A","1F34B","1F34C","1F34D","1F34E","1F34F","1F350","1F351","1F352","1F353","1F354","1F355","1F356","1F357","1F358","1F359","1F35A","1F35B","1F35C","1F35D","1F35E","1F35F","1F360","1F361","1F362","1F363","1F364","1F365","1F366","1F367","1F368","1F369","1F36A","1F36B","1F36C","1F36D","1F36E","1F36F","1F370","1F371","1F372","1F373","1F374","1F375","1F376","1F377","1F378","1F379","1F37A","1F37B","1F37C","1F37E","1F37F","1F380","1F381","1F382","1F383","1F384","1F385","1F386","1F387","1F388","1F389","1F38A","1F38B","1F38C","1F38D","1F38E","1F38F","1F390","1F391","1F392","1F393","1F3A0","1F3A1","1F3A2","1F3A3","1F3A4","1F3A5","1F3A6","1F3A7","1F3A8","1F3A9","1F3AA","1F3AB","1F3AC","1F3AD","1F3AE","1F3AF","1F3B0","1F3B1","1F3B2","1F3B3","1F3B4","1F3B5","1F3B6","1F3B7","1F3B8","1F3B9","1F3BA","1F3BB","1F3BC","1F3BD","1F3BE","1F3BF","1F3C0","1F3C1","1F400","1F401","1F402","1F403","1F404","1F405","1F406","1F407","1F408","1F409","1F40A","1F40B","1F40C","1F40D","1F40E","1F40F","1F410","1F411","1F412","1F413","1F414","1F415","1F416","1F417","1F418","1F419","1F41A","1F41B","1F41C","1F41D","1F41E","1F41F","1F420","1F421","1F422","1F423","1F424","1F425","1F426","1F427","1F428","1F429","1F42A","1F42B","1F42C","1F42D","1F42E","1F42F","1F430","1F431","1F432","1F433","1F434","1F435","1F436","1F437","1F438","1F439","1F43A","1F43B","1F43C","1F43D","1F43E","1F440","1F441","1F442","1F443","1F444","1F445","1F446","1F447","1F448","1F449","1F44A","1F44B","1F44C","1F44D","1F44E","1F44F","1F450","1F451","1F452","1F453","1F454","1F455","1F456","1F457","1F458","1F459","1F45A","1F45B","1F45C","1F45D","1F45E","1F45F","1F460","1F461","1F462","1F463","1F464","1F465","1F466","1F467","1F468","1F469","1F46A","1F46B","1F46C","1F46D","1F46E","1F46F","1F470","1F471","1F472","1F473","1F474","1F475","1F476","1F477","1F478","1F479","1F47A","1F47B","1F47C","1F47D","1F47E","1F47F","1F480","1F481","1F482","1F483","1F484","1F485","1F486","1F487","1F488","1F489","1F48A","1F48B","1F48C","1F48D","1F48E","1F48F","1F490","1F491","1F492","1F493","1F494","1F495","1F496","1F497","1F498","1F499","1F49A","1F49B","1F49C","1F49D","1F49E","1F49F","1F4A0","1F4A1","1F4A2","1F4A3","1F4A4","1F4A5","1F4A6","1F4A7","1F4A8","1F4A9","1F4AA","1F4AB","1F4AC","1F4AD","1F4AE","1F4AF","1F4B0","1F4B1","1F4B2","1F4B3","1F4B4","1F4B5","1F4B6","1F4B7","1F4B8","1F4B9","1F4BA","1F4BB","1F4BC","1F4BD","1F4BE","1F4BF","1F4C0","1F4C1","1F4C2","1F4C3","1F4C4","1F4C5","1F4C6","1F4C7","1F4C8","1F4C9","1F4CA","1F4CB","1F4CC","1F4CD","1F4CE","1F4CF","1F4D0","1F4D1","1F4D2","1F4D3","1F4D4","1F4D5","1F4D6","1F4D7","1F4D8","1F4D9","1F4DA","1F4DB","1F4DC","1F4DD","1F4DE","1F4DF","1F4E0","1F4E1","1F4E2","1F4E3","1F4E4","1F4E5","1F4E6","1F4E7","1F4E8","1F4E9","1F4EA","1F4EB","1F4EC","1F4ED","1F4EE","1F4EF","1F4F0","1F4F1","1F4F2","1F4F3","1F4F4","1F4F5","1F4F6","1F4F7","1F4F8","1F4F9","1F4FA","1F4FB"],b1=["1F332","1F333","1F334","1F335","1F337","1F338","1F339","1F33A","1F33B","1F33C","1F33D","1F33E","1F33F","1F340","1F341","1F342","1F343","1F344","1F347","1F348","1F349","1F34A","1F34B","1F34C","1F34D","1F34E","1F34F","1F350","1F351","1F352","1F353","1F354","1F355","1F356","1F357","1F358","1F359","1F35A","1F35B","1F35C","1F35D","1F35E","1F35F","1F360","1F361","1F362","1F363","1F364","1F365","1F366","1F367","1F368","1F369","1F36A","1F36B","1F36C","1F36D","1F36E","1F36F","1F370","1F371","1F372","1F373","1F374","1F375","1F376","1F377","1F378","1F379","1F37A","1F37B","1F37C","1F37E","1F37F","1F380","1F381","1F382","1F383","1F384","1F385","1F386","1F387","1F388","1F389","1F38A","1F38B","1F38C","1F38D","1F38E","1F38F","1F390","1F391","1F392","1F393","1F3A0","1F3A1","1F3A2","1F3A3","1F3A4","1F3A5","1F3A6","1F3A7","1F3A8","1F3A9","1F3AA","1F3AB","1F3AC","1F3AD","1F3AE","1F3AF","1F3B0","1F3B1","1F3B2","1F3B3","1F3B4","1F3B5","1F3B6","1F3B7","1F3B8","1F3B9","1F3BA","1F3BB","1F3BC","1F3BD","1F3BE","1F3BF","1F3C0","1F3C1","1F400","1F401","1F402","1F403","1F404","1F405","1F406","1F407","1F408","1F409","1F40A","1F40B","1F40C","1F40D","1F40E","1F40F","1F410","1F411","1F412","1F413","1F414","1F415","1F416","1F417","1F418","1F419","1F41A","1F41B","1F41C","1F41D","1F41E","1F41F","1F420","1F421","1F422","1F423","1F424","1F425","1F426","1F427","1F428","1F429","1F42A","1F42B","1F42C","1F42D","1F42E","1F42F","1F430","1F431","1F432","1F433","1F434","1F435","1F436","1F437","1F438","1F439","1F43A","1F43B","1F43C","1F43D","1F43E","1F440","1F441","1F442","1F443","1F444","1F445","1F446","1F447","1F448","1F449","1F44A","1F44B","1F44C","1F44D","1F44E","1F44F","1F450","1F451","1F452","1F453","1F454","1F455","1F456","1F457","1F458","1F459","1F45A","1F45B","1F45C","1F45D","1F45E","1F45F","1F460","1F461","1F462","1F463","1F464","1F465","1F466","1F467","1F468","1F469","1F46A","1F46B","1F46C","1F46D","1F46E","1F46F","1F470","1F471","1F472","1F473","1F474","1F475","1F476","1F477","1F478","1F479","1F47A","1F47B","1F47C","1F47D","1F47E","1F47F","1F480","1F481","1F482","1F483","1F484","1F485","1F486","1F487","1F488","1F489","1F48A","1F48B","1F48C","1F48D","1F48E","1F48F","1F490","1F491","1F492","1F493","1F494","1F495","1F496","1F497","1F498","1F499","1F49A","1F49B","1F49C","1F49D","1F49E","1F49F","1F4A0","1F4A1","1F4A2","1F4A3","1F4A4","1F4A5","1F4A6","1F4A7","1F4A8","1F4A9","1F4AA","1F4AB","1F4AC","1F4AD","1F4AE","1F4AF","1F4B0","1F4B1","1F4B2","1F4B3","1F4B4","1F4B5","1F4B6","1F4B7","1F4B8","1F4B9","1F4BA","1F4BB","1F4BC","1F4BD","1F4BE","1F4BF","1F4C0","1F4C1","1F4C2","1F4C3","1F4C4","1F4C5","1F4C6","1F4C7","1F4C8","1F4C9","1F4CA","1F4CB","1F4CC","1F4CD","1F4CE","1F4CF","1F4D0","1F4D1","1F4D2","1F4D3","1F4D4","1F4D5","1F4D6","1F4D7","1F4D8","1F4D9","1F4DA","1F4DB","1F4DC","1F4DD","1F4DE","1F4DF","1F4E0","1F4E1","1F4E2","1F4E3","1F4E4","1F4E5","1F4E6","1F4E7","1F4E8","1F4E9","1F4EA","1F4EB","1F4EC","1F4ED","1F4EE","1F4EF","1F4F0","1F4F1","1F4F2","1F4F3","1F4F4","1F4F5","1F4F6","1F4F7","1F4F8","1F4F9","1F4FA","1F4FB","1F4FC","1F4FF","1F500","1F501","1F502","1F503","1F504","1F505","1F506","1F507","1F508","1F509","1F50A","1F50B","1F50C","1F50D","1F50E","1F50F","1F510","1F511","1F512","1F513","1F514","1F515","1F516","1F517","1F518","1F519","1F51A","1F51B","1F51C","1F51D","1F51E","1F51F","1F520","1F521","1F522","1F523","1F524","1F525","1F526","1F527","1F528","1F529","1F52A","1F52B","1F52C","1F52D","1F52E","1F52F","1F530","1F531","1F532","1F533","1F534","1F535","1F536","1F537","1F538","1F539","1F53A","1F53B","1F53C","1F53D","1F54B","1F54C","1F54D","1F54E","1F550","1F551","1F552","1F553","1F554","1F555","1F556","1F557","1F558","1F559","1F55A","1F55B","1F55C","1F55D","1F55E","1F55F","1F560","1F561","1F562","1F563","1F564","1F565","1F566","1F567","1F5FB","1F5FC","1F5FD","1F5FE","1F5FF","1F600","1F601","1F602","1F603","1F604","1F605","1F606","1F607","1F608","1F609","1F60A","1F60B","1F60C","1F60D","1F60E","1F60F","1F610","1F611","1F612","1F613","1F614","1F615","1F616","1F617","1F618","1F619","1F61A","1F61B","1F61C","1F61D","1F61E","1F61F","1F620","1F621","1F622","1F623","1F624","1F625","1F626","1F627","1F628","1F629","1F62A","1F62B","1F62C","1F62D","1F62E","1F62F","1F630","1F631","1F632","1F633","1F634","1F635","1F636","1F637","1F638","1F639","1F63A","1F63B","1F63C","1F63D","1F63E","1F63F","1F640","1F641","1F642","1F643","1F644","1F645","1F646","1F647","1F648","1F649","1F64A","1F64B","1F64C","1F64D","1F64E","1F64F","26A7","2626","2638","262A","262E","262F","2604","2603","2615","2693","26FD","26FA","26F7","26F9","2648","2649","264A","264B","264C","264D","264E","264F","2650","2651","2652","2653","26CE","26AB","26AA","2764","27A1","26F3","1F3D3","1F3F8","1F3D2","1F3D1","1F3CF","1F3C2","26C5","2601","2600","26A1","2744","26C4","1F3E0","1F3E1","1F3E2","1F3E3","1F3E4","1F3E5","1F3E6","1F3E8","1F3E9","1F3EA","1F3EB","1F3EC","1F3ED","1F3EF","1F3F0","1F680","1F681","1F682","1F68C","1F68E","1F690","1F691","1F692","1F693","1F695","1F697","1F699","1F69A","1F6F5","1F6B2","26CF","2692","1F6E0","26D3","260E","1F5F3","2709","2702","270F","2712","1F56F","1F6E1","1F3D4","26F0","1F30B","1F332","1F333","1F334","1F335","1F337","1F338","1F339","1F33A","1F33B","1F33C","1F33D","1F33E","1F33F","1F340","1F341","1F342","1F343","1F344","1F347","1F348","1F349","1F34A","1F34B","1F34C","1F34D","1F34E","1F34F","1F350","1F351","1F352","1F353","1F354","1F355","1F356","1F357","1F358","1F359","1F35A","1F35B","1F35C","1F35D","1F35E","1F35F","1F360","1F361","1F362","1F363","1F364","1F365","1F366","1F367","1F368","1F369","1F36A","1F36B","1F36C","1F36D","1F36E","1F36F","1F370","1F371","1F372","1F373","1F374","1F375","1F376","1F377","1F378","1F379","1F37A","1F37B","1F37C","1F37E","1F37F","1F380","1F381","1F382","1F383","1F384","1F385","1F386","1F387","1F388","1F389","1F38A","1F38B","1F38C","1F38D","1F38E","1F38F","1F390","1F391","1F392","1F393","1F3A0","1F3A1","1F3A2","1F3A3","1F3A4","1F3A5","1F3A6","1F3A7","1F3A8","1F3A9","1F3AA","1F3AB","1F3AC","1F3AD","1F3AE","1F3AF","1F3B0","1F3B1","1F3B2","1F3B3","1F3B4","1F3B5","1F3B6","1F3B7","1F3B8","1F3B9","1F3BA","1F3BB","1F3BC","1F3BD","1F3BE","1F3BF","1F3C0","1F3C1","1F400","1F401","1F402","1F403","1F404","1F405","1F406","1F407","1F408","1F409","1F40A","1F40B","1F40C","1F40D","1F40E","1F40F","1F410","1F411","1F412","1F413","1F414","1F415","1F416","1F417","1F418","1F419","1F41A","1F41B","1F41C","1F41D","1F41E","1F41F","1F420","1F421","1F422","1F423","1F424","1F425","1F426","1F427","1F428","1F429","1F42A","1F42B","1F42C","1F42D","1F42E","1F42F","1F430","1F431","1F432","1F433","1F434","1F435","1F436","1F437","1F438","1F439","1F43A","1F43B","1F43C","1F43D","1F43E","1F440","1F441","1F442","1F443","1F444","1F445","1F446","1F447","1F448","1F449","1F44A","1F44B","1F44C","1F44D","1F44E","1F44F","1F450","1F451","1F452","1F453","1F454","1F455","1F456","1F457","1F458","1F459","1F45A","1F45B","1F45C","1F45D","1F45E","1F45F","1F460","1F461","1F462","1F463","1F464","1F465","1F466","1F467","1F468","1F469","1F46A","1F46B","1F46C","1F46D","1F46E","1F46F","1F470","1F471","1F472","1F473","1F474","1F475","1F476","1F477","1F478","1F479","1F47A","1F47B","1F47C","1F47D","1F47E","1F47F","1F480","1F481","1F482","1F483","1F484","1F485","1F486","1F487","1F488","1F489","1F48A","1F48B","1F48C","1F48D","1F48E","1F48F","1F490","1F491","1F492","1F493","1F494","1F495","1F496","1F497","1F498","1F499","1F49A","1F49B","1F49C","1F49D","1F49E","1F49F","1F4A0","1F4A1","1F4A2","1F4A3","1F4A4","1F4A5","1F4A6","1F4A7","1F4A8","1F4A9","1F4AA","1F4AB","1F4AC","1F4AD","1F4AE","1F4AF","1F4B0","1F4B1","1F4B2","1F4B3","1F4B4","1F4B5","1F4B6","1F4B7","1F4B8","1F4B9","1F4BA","1F4BB","1F4BC","1F4BD","1F4BE","1F4BF","1F4C0","1F4C1","1F4C2","1F4C3","1F4C4","1F4C5","1F4C6","1F4C7","1F4C8","1F4C9","1F4CA","1F4CB","1F4CC","1F4CD","1F4CE","1F4CF","1F4D0","1F4D1","1F4D2","1F4D3","1F4D4","1F4D5","1F4D6","1F4D7","1F4D8","1F4D9","1F4DA","1F4DB","1F4DC","1F4DD","1F4DE","1F4DF","1F4E0","1F4E1","1F4E2","1F4E3","1F4E4","1F4E5","1F4E6","1F4E7","1F4E8","1F4E9","1F4EA","1F4EB","1F4EC","1F4ED","1F4EE","1F4EF","1F4F0","1F4F1","1F4F2","1F4F3","1F4F4","1F4F5","1F4F6","1F4F7","1F4F8","1F4F9","1F4FA","1F4FB","1F332","1F333","1F334","1F335","1F337","1F338","1F339","1F33A","1F33B","1F33C","1F33D","1F33E","1F33F","1F340","1F341","1F342","1F343","1F344","1F347","1F348","1F349","1F34A","1F34B","1F34C","1F34D","1F34E","1F34F","1F350","1F351","1F352","1F353","1F354","1F355","1F356","1F357","1F358","1F359","1F35A","1F35B","1F35C","1F35D","1F35E","1F35F","1F360","1F361","1F362","1F363","1F364","1F365","1F366","1F367","1F368","1F369","1F36A","1F36B","1F36C","1F36D","1F36E","1F36F","1F370","1F371","1F372","1F373","1F374","1F375","1F376","1F377","1F378","1F379","1F37A","1F37B","1F37C","1F37E","1F37F","1F380","1F381","1F382","1F383","1F384","1F385","1F386","1F387","1F388","1F389","1F38A","1F38B","1F38C","1F38D","1F38E","1F38F","1F390","1F391","1F392","1F393","1F3A0","1F3A1","1F3A2","1F3A3","1F3A4","1F3A5","1F3A6","1F3A7","1F3A8","1F3A9","1F3AA","1F3AB","1F3AC","1F3AD","1F3AE","1F3AF","1F3B0","1F3B1","1F3B2","1F3B3","1F3B4","1F3B5","1F3B6","1F3B7","1F3B8","1F3B9","1F3BA","1F3BB","1F3BC","1F3BD","1F3BE","1F3BF","1F3C0","1F3C1","1F400","1F401","1F402","1F403","1F404","1F405","1F406","1F407","1F408","1F409","1F40A","1F40B","1F40C","1F40D","1F40E","1F40F","1F410","1F411","1F412","1F413","1F414","1F415","1F416","1F417","1F418","1F419","1F41A","1F41B","1F41C","1F41D","1F41E","1F41F","1F420","1F421","1F422","1F423","1F424","1F425","1F426","1F427","1F428","1F429","1F42A","1F42B","1F42C","1F42D","1F42E","1F42F","1F430","1F431","1F432","1F433","1F434","1F435","1F436","1F437","1F438","1F439","1F43A","1F43B","1F43C","1F43D","1F43E","1F440","1F441","1F442","1F443","1F444","1F445","1F446","1F447","1F448","1F449","1F44A","1F44B","1F44C","1F44D","1F44E","1F44F","1F450","1F451","1F452","1F453","1F454","1F455","1F456","1F457","1F458","1F459","1F45A","1F45B","1F45C","1F45D","1F45E","1F45F","1F460","1F461","1F462","1F463","1F464","1F465","1F466","1F467","1F468","1F469","1F46A","1F46B","1F46C","1F46D","1F46E","1F46F","1F470","1F471","1F472","1F473","1F474","1F475","1F476","1F477","1F478","1F479","1F47A","1F47B","1F47C","1F47D","1F47E","1F47F","1F480","1F481","1F482","1F483","1F484","1F485","1F486","1F487","1F488","1F489","1F48A","1F48B","1F48C","1F48D","1F48E","1F48F","1F490","1F491","1F492","1F493","1F494","1F495","1F496","1F497","1F498","1F499","1F49A","1F49B","1F49C","1F49D","1F49E","1F49F","1F4A0","1F4A1","1F4A2","1F4A3","1F4A4","1F4A5","1F4A6","1F4A7","1F4A8","1F4A9","1F4AA","1F4AB","1F4AC","1F4AD","1F4AE","1F4AF","1F4B0","1F4B1","1F4B2","1F4B3","1F4B4","1F4B5","1F4B6","1F4B7","1F4B8","1F4B9","1F4BA","1F4BB","1F4BC","1F4BD","1F4BE","1F4BF","1F4C0","1F4C1","1F4C2","1F4C3","1F4C4","1F4C5","1F4C6","1F4C7","1F4C8","1F4C9","1F4CA","1F4CB","1F4CC","1F4CD","1F4CE","1F4CF","1F4D0","1F4D1","1F4D2","1F4D3","1F4D4","1F4D5","1F4D6","1F4D7","1F4D8","1F4D9","1F4DA","1F4DB","1F4DC","1F4DD","1F4DE","1F4DF","1F4E0","1F4E1","1F4E2","1F4E3","1F4E4","1F4E5","1F4E6","1F4E7","1F4E8","1F4E9","1F4EA","1F4EB","1F4EC","1F4ED","1F4EE","1F4EF","1F4F0","1F4F1","1F4F2","1F4F3","1F4F4","1F4F5","1F4F6","1F4F7","1F4F8","1F4F9","1F4FA","1F4FB","1F4FC","1F4FF","1F500","1F501","1F502","1F503","1F504","1F505","1F506","1F507","1F508","1F509","1F50A","1F50B","1F50C","1F50D","1F50E","1F50F","1F510","1F511","1F512","1F513","1F514","1F515","1F516","1F517","1F518","1F519","1F51A","1F51B","1F51C","1F51D","1F51E","1F51F","1F520","1F521","1F522","1F523","1F524","1F525","1F526","1F527","1F528","1F529","1F52A","1F52B","1F52C","1F52D","1F52E","1F52F","1F530","1F531","1F532","1F533","1F534","1F535","1F536","1F537","1F538","1F539","1F53A","1F53B","1F53C","1F53D","1F54B","1F54C","1F54D","1F54E","1F550","1F551","1F552","1F553","1F554","1F555","1F556","1F557","1F558","1F559","1F55A","1F55B","1F55C","1F55D","1F55E","1F55F","1F560","1F561","1F562","1F563","1F564","1F565","1F566","1F567","1F5FB","1F5FC","1F5FD","1F5FE","1F5FF","1F600","1F601","1F602","1F603","1F604","1F605","1F606","1F607","1F608","1F609","1F60A","1F60B","1F60C","1F60D","1F60E","1F60F","1F610","1F611","1F612","1F613","1F614","1F615","1F616","1F617","1F618","1F619","1F61A","1F61B","1F61C","1F61D","1F61E","1F61F","1F620","1F621","1F622","1F623","1F624","1F625","1F626","1F627","1F628","1F629","1F62A","1F62B","1F62C","1F62D","1F62E","1F62F","1F630","1F631","1F632","1F633","1F634","1F635","1F636","1F637","1F638","1F639","1F63A","1F63B","1F63C","1F63D","1F63E","1F63F","1F640","1F641","1F642","1F643","1F644","1F645","1F646","1F647","1F648","1F649","1F64A","1F64B","1F64C","1F64D","1F64E","1F64F","26A7","2626","2638","262A","262E","262F","2604","2603","2615","2693","26FD","26FA","26F7","26F9","2648","2649","264A","264B","264C","264D","264E","264F","2650","2651","2652","2653","26CE","26AB","26AA","2764","27A1","26F3","1F3D3","1F3F8","1F3D2","1F3D1","1F3CF","1F3C2","26C5","2601","2600","26A1","2744","26C4","1F3E0","1F3E1","1F3E2","1F3E3","1F3E4","1F3E5","1F3E6","1F3E8","1F3E9","1F3EA","1F3EB","1F3EC","1F3ED","1F3EF","1F3F0","1F680","1F681","1F682","1F68C","1F68E","1F690","1F691","1F692","1F693","1F695","1F697","1F699","1F69A","1F6F5","1F6B2","26CF","2692","1F6E0","26D3","260E","1F5F3","2709","2702","270F","2712","1F56F","1F6E1","1F3D4","26F0","1F30B","1F332","1F333","1F334","1F335","1F337","1F338","1F339","1F33A","1F33B","1F33C","1F33D","1F33E","1F33F","1F340","1F341","1F342","1F343","1F344","1F347","1F348","1F349","1F34A","1F34B","1F34C","1F34D","1F34E","1F34F","1F350","1F351","1F352","1F353","1F354","1F355","1F356","1F357","1F358","1F359","1F35A","1F35B","1F35C","1F35D","1F35E","1F35F","1F360","1F361","1F362","1F363","1F364","1F365","1F366","1F367","1F368","1F369","1F36A","1F36B","1F36C","1F36D","1F36E","1F36F","1F370","1F371","1F372","1F373","1F374","1F375","1F376","1F377","1F378","1F379","1F37A","1F37B","1F37C","1F37E","1F37F","1F380","1F381","1F382","1F383","1F384","1F385","1F386","1F387","1F388","1F389","1F38A","1F38B","1F38C","1F38D","1F38E","1F38F","1F390","1F391","1F392","1F393","1F3A0","1F3A1","1F3A2","1F3A3","1F3A4","1F3A5","1F3A6","1F3A7","1F3A8","1F3A9","1F3AA","1F3AB","1F3AC","1F3AD","1F3AE","1F3AF","1F3B0","1F3B1","1F3B2","1F3B3","1F3B4","1F3B5","1F3B6","1F3B7","1F3B8","1F3B9","1F3BA","1F3BB","1F3BC","1F3BD","1F3BE","1F3BF","1F3C0","1F3C1","1F400","1F401","1F402","1F403","1F404","1F405","1F406","1F407","1F408","1F409","1F40A","1F40B","1F40C","1F40D","1F40E","1F40F","1F410","1F411","1F412","1F413","1F414","1F415","1F416","1F417","1F418","1F419","1F41A","1F41B","1F41C","1F41D","1F41E","1F41F","1F420","1F421","1F422","1F423","1F424","1F425","1F426","1F427","1F428","1F429","1F42A","1F42B","1F42C","1F42D","1F42E","1F42F","1F430","1F431","1F432","1F433","1F434","1F435","1F436","1F437","1F438","1F439","1F43A","1F43B","1F43C","1F43D","1F43E","1F440","1F441","1F442","1F443","1F444","1F445","1F446","1F447","1F448","1F449","1F44A","1F44B","1F44C","1F44D","1F44E","1F44F","1F450","1F451","1F452","1F453","1F454","1F455","1F456","1F457","1F458","1F459","1F45A","1F45B","1F45C","1F45D","1F45E","1F45F","1F460","1F461","1F462","1F463","1F464","1F465","1F466","1F467","1F468","1F469","1F46A","1F46B","1F46C","1F46D","1F46E","1F46F","1F470","1F471","1F472","1F473","1F474","1F475","1F476","1F477","1F478","1F479","1F47A","1F47B","1F47C","1F47D","1F47E","1F47F","1F480","1F481","1F482","1F483","1F484","1F485","1F486","1F487","1F488","1F489","1F48A","1F48B","1F48C","1F48D","1F48E","1F48F","1F490","1F491","1F492","1F493","1F494","1F495","1F496","1F497","1F498","1F499","1F49A","1F49B","1F49C","1F49D","1F49E","1F49F","1F4A0","1F4A1","1F4A2","1F4A3","1F4A4","1F4A5","1F4A6","1F4A7","1F4A8","1F4A9","1F4AA","1F4AB","1F4AC","1F4AD","1F4AE","1F4AF","1F4B0","1F4B1","1F4B2","1F4B3","1F4B4","1F4B5","1F4B6","1F4B7","1F4B8","1F4B9","1F4BA","1F4BB","1F4BC","1F4BD","1F4BE","1F4BF","1F4C0","1F4C1","1F4C2","1F4C3","1F4C4","1F4C5","1F4C6","1F4C7","1F4C8","1F4C9","1F4CA","1F4CB","1F4CC","1F4CD","1F4CE","1F4CF","1F4D0","1F4D1","1F4D2","1F4D3","1F4D4","1F4D5","1F4D6","1F4D7","1F4D8","1F4D9","1F4DA","1F4DB","1F4DC","1F4DD","1F4DE","1F4DF","1F4E0","1F4E1","1F4E2","1F4E3","1F4E4","1F4E5","1F4E6","1F4E7","1F4E8","1F4E9","1F4EA","1F4EB","1F4EC","1F4ED","1F4EE","1F4EF","1F4F0","1F4F1","1F4F2","1F4F3","1F4F4","1F4F5","1F4F6","1F4F7","1F4F8","1F4F9","1F4FA","1F4FB"],g={"emoji-256":g1,"emoji-512":y1,"emoji-1024":C1,"emoji-2048":b1},e1=["231A","231B","23EA","23EB","23EC","23F0","23F3","25FD","25FE","2614","2615","2648","2649","264A","264B","264C","264D","264E","264F","2650","2651","2652","2653","267F","2693","26A1","26AA","26AB","26BD","26BE","26C4","26C5","26CE","26D4","26EA","26F2","26F3","26F5","26FA","26FD","2705","270A","270B","2728","274C","274E","2753","2754","2755","2757","2795","2796","2797","27B0","27BF","2B1B","2B1C","2B50","2B55","1F004","1F0CF","1F18E","1F191","1F192","1F193","1F194","1F195","1F196","1F197","1F198","1F199","1F19A","1F201","1F21A","1F22F","1F232","1F233","1F234","1F235","1F236","1F238","1F239","1F23A","1F250","1F251","1F300","1F301","1F302","1F303","1F304","1F305","1F306","1F307","1F308","1F309","1F30A","1F30B","1F30C","1F30D","1F30E","1F30F","1F310","1F311","1F312","1F313","1F314","1F315","1F316","1F317","1F318","1F319","1F31A","1F31B","1F31C","1F31D","1F31E","1F31F","1F320","1F32D","1F32E","1F32F","1F330","1F331","1F332","1F333","1F334","1F335","1F337","1F338","1F339","1F33A","1F33B","1F33C","1F33D","1F33E","1F33F","1F340","1F341","1F342","1F343","1F344","1F345","1F346","1F347","1F348","1F349","1F34A","1F34B","1F34C","1F34D","1F34E","1F34F","1F350","1F351","1F352","1F353","1F354","1F355","1F356","1F357","1F358","1F359","1F35A","1F35B","1F35C","1F35D","1F35E","1F35F","1F360","1F361","1F362","1F363","1F364","1F365","1F366","1F367","1F368","1F369","1F36A","1F36B","1F36C","1F36D","1F36E","1F36F","1F370","1F371","1F372","1F373","1F374","1F375","1F376","1F377","1F378","1F379","1F37A","1F37B","1F37C","1F37E","1F37F","1F380","1F381","1F382","1F383","1F384","1F385","1F386","1F387","1F388","1F389","1F38A","1F38B","1F38C","1F38D","1F38E","1F38F","1F390","1F391","1F392","1F393","1F3A0","1F3A1","1F3A2","1F3A3","1F3A4","1F3A5","1F3A6","1F3A7","1F3A8","1F3A9","1F3AA","1F3AB","1F3AC","1F3AD","1F3AE","1F3AF","1F3B0","1F3B1","1F3B2","1F3B3","1F3B4","1F3B5","1F3B6","1F3B7","1F3B8","1F3B9","1F3BA","1F3BB","1F3BC","1F3BD","1F3BE","1F3BF","1F3C0","1F3C1","1F3C2","1F3C3","1F3C4","1F3C5","1F3C6","1F3C7","1F3C8","1F3C9","1F3CA","1F3CF","1F3D0","1F3D1","1F3D2","1F3D3","1F3E0","1F3E1","1F3E2","1F3E3","1F3E4","1F3E5","1F3E6","1F3E7","1F3E8","1F3E9","1F3EA","1F3EB","1F3EC","1F3ED","1F3EE","1F3EF","1F3F0","1F3F4","1F3F8","1F3F9","1F3FA","1F440","1F442","1F443","1F444","1F445","1F446","1F447","1F448","1F449","1F44A","1F44B","1F44C","1F44D","1F44E","1F44F","1F450","1F451","1F452","1F453","1F454","1F455","1F456","1F457","1F458","1F459","1F45A","1F45B","1F45C","1F45D","1F45E","1F45F","1F460","1F461","1F462","1F463","1F464","1F465","1F466","1F467","1F468","1F469","1F46A","1F46B","1F46C","1F46D","1F46E","1F46F","1F470","1F471","1F472","1F473","1F474","1F475","1F476","1F477","1F478","1F479","1F47A","1F47B","1F47C","1F47D","1F47E","1F47F","1F480","1F481","1F482","1F483","1F484","1F485","1F486","1F487","1F488","1F489","1F48A","1F48B","1F48C","1F48D","1F48E","1F48F","1F490","1F491","1F492","1F493","1F494","1F495","1F496","1F497","1F498","1F499","1F49A","1F49B","1F49C","1F49D","1F49E","1F49F","1F4A0","1F4A1","1F4A2","1F4A3","1F4A4","1F4A5","1F4A6","1F4A7","1F4A8","1F4A9","1F4AA","1F4AB","1F4AC","1F4AD","1F4AE","1F4AF","1F4B0","1F4B1","1F4B2","1F4B3","1F4B4","1F4B5","1F4B6","1F4B7","1F4B8","1F4B9","1F4BA","1F4BB","1F4BC","1F4BD","1F4BE","1F4BF","1F4C0","1F4C1","1F4C2","1F4C3","1F4C4","1F4C5","1F4C6","1F4C7","1F4C8","1F4C9","1F4CA","1F4CB","1F4CC","1F4CD","1F4CE","1F4CF","1F4D0","1F4D1","1F4D2","1F4D3","1F4D4","1F4D5","1F4D6","1F4D7","1F4D8","1F4D9","1F4DA","1F4DB","1F4DC","1F4DD","1F4DE","1F4DF","1F4E0","1F4E1","1F4E2","1F4E3","1F4E4","1F4E5","1F4E6","1F4E7","1F4E8","1F4E9","1F4EA","1F4EB","1F4EC","1F4ED","1F4EE","1F4EF","1F4F0","1F4F1","1F4F2","1F4F3","1F4F4","1F4F5","1F4F6","1F4F7","1F4F8","1F4F9","1F4FA","1F4FB","1F4FC","1F4FF","1F500","1F501","1F502","1F503","1F504","1F505","1F506","1F507","1F508","1F509","1F50A","1F50B","1F50C","1F50D","1F50E","1F50F","1F510","1F511","1F512","1F513","1F514","1F515","1F516","1F517","1F518","1F519","1F51A","1F51B","1F51C","1F51D","1F51E","1F51F","1F520","1F521","1F522","1F523","1F524","1F525","1F526","1F527","1F528","1F529","1F52A","1F52B","1F52C","1F52D","1F52E","1F52F","1F530","1F531","1F532","1F533","1F534","1F535","1F536","1F537","1F538","1F539","1F53A","1F53B","1F53C","1F53D","1F54B","1F54C","1F54D","1F54E","1F550","1F551","1F552","1F553","1F554","1F555","1F556","1F557","1F558","1F559","1F55A","1F55B","1F55C","1F55D","1F55E","1F55F","1F560","1F561","1F562","1F563","1F564","1F565","1F566","1F567","1F595","1F596"];var S=16,j=128,M=64,o1=32,i1=24,z='~!@#$%^&*()_+{}|:"<>?`-=[]\\;,./',U;function s1(){return U===void 0&&(U=E(`${2654435769}608135816${3084996962}-559039530`)),U}function a1(F){let r=F.lengthOption;return{uri:String(F.uri??""),user:String(F.user??""),secret:String(F.secret??""),lengthOption:typeof r=="number"&&Number.isFinite(r)?Math.max(S,Math.min(j,Math.trunc(r))):M,useSymbols:F.useSymbols===!0,useCapitalLetters:F.useCapitalLetters===!0,useEmoji:F.useEmoji===!0,symbolRatio:t1(F.symbolRatio??o1/100),emojiRatio:t1(F.emojiRatio??i1/100),version:L(F.version),context:String(F.context??"")}}function t1(F){return Number.isFinite(F)?Math.max(0,Math.min(1,F)):0}function r1(F){let r=I({uri:F.uri,user:F.user,secret:F.secret,salt:s1(),context:F.context},F.version),t=E(r);for(let o=1;o<16;o++)t=E(t);let n=BigInt(`0x${t}`).toString(36);n.length<F.lengthOption&&(n=T(n,t,F.lengthOption,E));let e=n.slice(0,F.lengthOption);if(F.useCapitalLetters||F.useSymbols||F.useEmoji){let[o,i,l]=O(t,3,E);if(F.useCapitalLetters){let s=C(o);e=e.split("").map(a=>s()<.5?a:a.toUpperCase()).join("")}if(F.useSymbols){let s=C(i);e=e.split("").map(a=>s()>F.symbolRatio?a:z[Math.floor(s()*z.length)]??a).join("")}F.useEmoji&&(e=D1(e,F.lengthOption,C(l),F.emojiRatio))}return e}function D1(F,r,t,n){let e=F,o=1;for(;o<r;)if(t()<n){let i=Math.floor(t()*n1.length),l=n1[i],s=l.length;o+s<r?(e=e.slice(0,o-1)+l+e.slice(o+s-1),o+=s):o+=1}else o+=1;return e}function P(F){let r={...a1(F)},t={uri:r.uri,user:r.user,secret:r.secret},n=r1(r);for(let e=0;e<24;e++)t.uri=String(k(t.uri,n)),t.user=String(k(t.user,n)),t.secret=n,n=r1({...r,...t});return n}function N(F){let r=a1(F);return E(JSON.stringify({uri:r.uri,user:r.user,lengthOption:r.lengthOption,useSymbols:r.useSymbols,useCapitalLetters:r.useCapitalLetters,useEmoji:r.useEmoji,symbolRatio:r.symbolRatio,emojiRatio:r.emojiRatio,version:r.version}))}var n1=e1.map(F=>String.fromCodePoint(parseInt(F,16)));var x1={"emoji-256":8,"emoji-512":9,"emoji-1024":10,"emoji-2048":11};function v1(F){let r=new Map;for(let n of F)r.set(n,(r.get(n)??0)+1);let t=0;for(let n of r.values()){let e=n/F.length;t-=e*Math.log2(e)}return t}function R(F,r){let t=r.map(n=>String.fromCodePoint(parseInt(n,16)));return{id:F,size:t.length,labelBits:x1[F],measuredBitsPerSymbol:v1(t),distinct:new Set(t).size,symbols:t}}var k1={"emoji-256":R("emoji-256",g["emoji-256"]),"emoji-512":R("emoji-512",g["emoji-512"]),"emoji-1024":R("emoji-1024",g["emoji-1024"]),"emoji-2048":R("emoji-2048",g["emoji-2048"])};var H=[{id:3,label:"Version 3 (current)",hint:"Normalizes the inputs before hashing. Use this unless you must reproduce an old password."},{id:2,label:"Version 2 (legacy)",hint:"What 0.3.x produced by default. Frozen: pinned for people who already have passwords from it."},{id:1,label:"Version 1 (legacy)",hint:"The oldest scheme. Frozen for the same reason as version 2, and only if you know you need it."}],f={length:M,minLength:S,maxLength:j,version:v,useSymbols:!1,useCapitalLetters:!1,useEmoji:!1};function l1(F){let r=F.secret;if(r.length===0)return{ok:!1,value:"",error:"Enter your master secret."};if(F.uri.length===0)return{ok:!1,value:"",error:"Enter the service name."};try{return{ok:!0,value:P({uri:F.uri,user:F.user,secret:r,lengthOption:F.length,useSymbols:F.useSymbols,useCapitalLetters:F.useCapitalLetters,useEmoji:F.useEmoji,version:F.version}),error:""}}catch(t){return{ok:!1,value:"",error:t instanceof Error?t.message:String(t)}}}function c1(F){return N({uri:F.uri,user:F.user,lengthOption:F.length,useSymbols:F.useSymbols,useCapitalLetters:F.useCapitalLetters,useEmoji:F.useEmoji,version:F.version})}function M1(){let F=c=>document.querySelector(c),r=F("#f-service"),t=F("#f-user"),n=F("#f-secret"),e=F("#f-length"),o=F("#f-length-value"),i=F("#f-symbols"),l=F("#f-caps"),s=F("#f-emoji"),a=F("#f-version"),m=F("#f-version-hint"),d=F("#out"),A=F("#copy"),p=F("#copy-state"),V=F("#digest");if(a){for(let c of H){let u=document.createElement("option");u.value=String(c.id),u.textContent=c.label,c.id===f.version&&(u.selected=!0),a.appendChild(u)}a.value=String(f.version)}e&&(e.min=String(f.minLength),e.max=String(f.maxLength),e.value=String(f.length));let b="",D=(c,u,W)=>{p&&(p.textContent=c,p.className=u,W>0&&typeof window<"u"&&window.setTimeout(()=>{p&&(p.textContent="",p.className="copy-state copy-state--idle")},W))},q=()=>{let c=a?.value??String(f.version),u=Number.parseInt(c,10);return u===1||u===2||u===3?u:f.version},u1=()=>({uri:(r?.value??"").trim(),user:(t?.value??"").trim(),secret:n?.value??"",length:Number.parseInt(e?.value??String(f.length),10),useSymbols:i?.checked===!0,useCapitalLetters:l?.checked===!0,useEmoji:s?.checked===!0,version:q()}),$=()=>{if(!m)return;let c=H.find(u=>u.id===q());m.textContent=c?c.hint:""},y=()=>{let c=u1();o&&(o.textContent=String(c.length)),A&&(A.disabled=c.secret.length===0),V&&(V.textContent=c.uri.length===0?"—":c1(c).slice(0,16));let u=l1(c);if(d){if(!u.ok){b="",d.textContent=u.value.length>0?u.value:"—",d.classList.add("output-value--empty"),D(u.error,"copy-state copy-state--error",0);return}b=u.value,d.textContent=u.value,d.classList.remove("output-value--empty"),D("","copy-state copy-state--idle",0)}},d1=async()=>{if(b.length!==0)try{if(typeof navigator<"u"&&navigator.clipboard)await navigator.clipboard.writeText(b);else{let c=document.createRange();if(d){c.selectNodeContents(d);let u=window.getSelection();u?.removeAllRanges(),u?.addRange(c)}throw new Error("Select and copy manually")}D("Copied","copy-state",2400)}catch{D("Copy failed — select the text","copy-state copy-state--error",3600)}};for(let c of[r,t,n])c?.addEventListener("input",y);for(let c of[i,l,s])c?.addEventListener("change",y);e?.addEventListener("input",y),a?.addEventListener("change",()=>{$(),y()}),A?.addEventListener("click",()=>{d1()}),$(),y()}var R1={derive:l1,auditDigest:c1,VERSIONS:H,DEFAULTS:f};typeof globalThis<"u"&&(globalThis.__PASSGEN__=R1);if(typeof document<"u"){let F=()=>{M1()};document.readyState==="loading"?document.addEventListener("DOMContentLoaded",F,{once:!0}):F()}})();
+</script>
+</body>
+</html>
