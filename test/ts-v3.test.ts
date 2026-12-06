@@ -468,27 +468,34 @@ test("digest: a lone surrogate in context is digested without throwing", () => {
 /*
  * THE RULE: the digest collapses an input EXACTLY where the derivation does.
  *
- * Round 1 builds the seed — `utf8` for v1/v2, `utf8(nfc(s))` for v3. Rounds
- * 2..24 then rehash ONLY `uri` and `user` through `cyrb53`, which iterates
- * UTF-16 CODE UNITS. That second pass destroys every round-1 collapse for
- * those two fields, so NFD vs NFC and lone-surrogate vs U+FFFD all derive
- * DIFFERENT passwords at all three versions. `secret` and `context` are never
- * rehashed, so their round-1 collapse survives.
+ * ⚠️ THE PER-FIELD ANSWER CHANGED AT v3 ON 2026-12-06 (scrypt replaced the
+ * 25-round chain). The rule did not change. Both halves are MEASURED.
  *
- * Measured on the live build before this lap (24/24 rows):
+ * v1/v2 — Round 1 builds the seed with plain `utf8`, then rounds 2..24 rehash
+ * ONLY `uri` and `user` through `cyrb53`, which iterates UTF-16 CODE UNITS.
+ * That second pass destroys every round-1 collapse for those two fields, so
+ * NFD vs NFC and lone-surrogate vs U+FFFD derive DIFFERENT passwords.
  *
- *   field    | NFD vs NFC        | lone surrogate vs U+FFFD
- *   ---------|-------------------|--------------------------
- *   uri      | differs v1,v2,v3  | differs v1,v2,v3
- *   user     | differs v1,v2,v3  | differs v1,v2,v3
- *   secret   | differs v1,v2     | same v1,v2,v3
- *   context  | same              | same
+ * v3 — the seed is `lp(s) = u32be(len(utf8(nfc(s)))) || utf8(nfc(s))`, and
+ * since the scrypt wiring it is the derivation's ONLY input. Nothing re-enters
+ * the raw strings, so the normalization SURVIVES: those pairs derive the SAME
+ * password, and the digest must agree.
  *
- * `secret` is not a digest field at all — the master is never hashed into it.
+ * Measured on the live build after the scrypt wiring (24/24 rows):
  *
- * ⚠️ THIS MATRIX IS THE WITNESS FOR THE WORST BUG THIS FILE COULD MISS: a
- * digest that canonicalized `uri`/`user` would report "identical parameters"
- * for two calls that derive DIFFERENT passwords. That was live at a116249.
+ *   field    | v1/v2                    | v3
+ *   ---------|--------------------------|------------------------------
+ *   uri      | NFD!=NFC, lone!=U+FFFD   | NFD==NFC, lone==U+FFFD
+ *   user     | NFD!=NFC, lone!=U+FFFD   | NFD==NFC, lone==U+FFFD
+ *   secret   | differs                  | differs (not a digest field)
+ *   context  | withheld entirely        | NFD==NFC, lone==U+FFFD
+ *
+ * ⚠️ THE WORST BUG THIS FILE CAN MISS, in both directions:
+ *  - a digest that collapses MORE than the derivation reports "identical
+ *    parameters" for two calls whose passwords DIFFER (live at a116249);
+ *  - a digest that collapses LESS than the derivation reports a difference
+ *    for two calls whose passwords are IDENTICAL.
+ * The v3 assertions below pin the second, because the first was already caught.
  */
 
 const NFD_URI = "cafe\u0301.example";
@@ -509,11 +516,20 @@ test("digest: NFD vs NFC in `uri` produce DIFFERENT digests (uri is RAW)", () =>
     buildAuditDigest({ ...DIGEST_BASE, version: 2, uri: NFC_URI }),
     "the digest must not collapse what the derivation keeps apart (v2)",
   );
-  // Same claim at v3, where round 1 alone WOULD collapse — rounds 2..24 undo it.
-  assert.notEqual(
+  // v3 IS THE OPPOSITE, and this is the assertion the scrypt wiring flipped.
+  // Its seed normalizes to NFC and nothing re-enters the raw string afterwards,
+  // so the two spellings ARE one identity. The derivation half is asserted
+  // first: if the passwords ever diverge again, the digest agreement below
+  // stops being evidence of anything.
+  assert.equal(
+    derivePassword({ ...DIGEST_BASE, version: 3, uri: NFD_URI }),
+    derivePassword({ ...DIGEST_BASE, version: 3, uri: NFC_URI }),
+    "v3 must normalize uri: NFD and NFC are one identity",
+  );
+  assert.equal(
     buildAuditDigest({ ...DIGEST_BASE, version: 3, uri: NFD_URI }),
     buildAuditDigest({ ...DIGEST_BASE, version: 3, uri: NFC_URI }),
-    "cyrb53 in rounds 2..24 destroys the v3 round-1 collapse for uri",
+    "v3's digest must collapse uri exactly where the derivation does",
   );
 });
 
@@ -528,23 +544,38 @@ test("digest: NFD vs NFC in `user` produce DIFFERENT digests (user is RAW)", () 
     buildAuditDigest({ ...DIGEST_BASE, version: 2, user: NFC_URI }),
     "the digest must not collapse what the derivation keeps apart (v2)",
   );
-  assert.notEqual(
+  assert.equal(
+    derivePassword({ ...DIGEST_BASE, version: 3, user: NFD_URI }),
+    derivePassword({ ...DIGEST_BASE, version: 3, user: NFC_URI }),
+    "v3 must normalize user: NFD and NFC are one identity",
+  );
+  assert.equal(
     buildAuditDigest({ ...DIGEST_BASE, version: 3, user: NFD_URI }),
     buildAuditDigest({ ...DIGEST_BASE, version: 3, user: NFC_URI }),
-    "cyrb53 in rounds 2..24 destroys the v3 round-1 collapse for user",
+    "v3's digest must collapse user exactly where the derivation does",
   );
 });
 
-test("digest: lone surrogate vs U+FFFD in `uri` produce DIFFERENT digests", () => {
-  // The mirror of the context case above, and the one a116249 got backwards.
+test("digest: lone surrogate vs U+FFFD in `uri` collapse identically at v3", () => {
+  // The mirror of the context case below, and the one a116249 got backwards.
+  // `utf8()` maps an unpaired surrogate to EF BF BD — the exact three bytes
+  // U+FFFD produces — so the two ARE one input at v3, where nothing rehashes
+  // the raw string. The digest must say so.
   const lone = { ...DIGEST_BASE, version: 3, uri: "x\uD800y" };
   const repl = { ...DIGEST_BASE, version: 3, uri: "x\uFFFDy" };
-  assert.notEqual(derivePassword(lone), derivePassword(repl), "the passwords differ");
-  assert.notEqual(
+  assert.equal(derivePassword(lone), derivePassword(repl), "the passwords agree at v3");
+  assert.equal(
     buildAuditDigest(lone),
     buildAuditDigest(repl),
-    "so the digests must differ — a matching digest here would be the bug",
+    "so the digests must agree — a differing digest here would be the bug",
   );
+  for (const version of [1, 2] as const) {
+    assert.notEqual(
+      buildAuditDigest({ ...DIGEST_BASE, version, uri: "x\uD800y" }),
+      buildAuditDigest({ ...DIGEST_BASE, version, uri: "x\uFFFDy" }),
+      `v${version} keeps them apart via cyrb53, so the digest must too`,
+    );
+  }
 });
 
 test("digest: NFD vs NFC in `context` produce the SAME digest (context is canonical)", () => {

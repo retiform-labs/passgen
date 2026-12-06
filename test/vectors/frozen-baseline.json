@@ -1,7 +1,7 @@
 {
-  "capturedFrom": null,
-  "tree": null,
-  "purpose": null,
+  "capturedFrom": "passgen@ecdfe4a -> scrypt wiring (v3 KDF), 2026-12-06",
+  "tree": "ecdfe4a..working tree; v1/v2 frozen from before the scrypt wiring",
+  "purpose": "v1/v2 pin the FOREVER-frozen legacy derivation. v3 pins the scrypt-KDF tree so any accidental KDF change goes red. v3 was unpublished when this landed (registry latest 0.3.6), so no user password rotated.",
   "cases": [
     {
       "id": "plain64",
@@ -13,7 +13,7 @@
       },
       "v1": "17mp06x7iqrks5kwfpxt2e1l3np3yyn3gquzoo0eocjtr4rtfg3thrtd381rwobh",
       "v2": "40qcrfu0r2amjo09yjx22t9sj60tc2gyjtxh80fby7ghncsko05zhj47yxboa79a",
-      "v3": "1k6z23u68w7isifk9gngt2dg1fxjf7oawhfcl6ufyi4qbwm22t30aegfj9ahiaw2"
+      "v3": "4b2l5zf6hszchf52fv3nwy32khojzfi73pcj2fwhf45zf1bhf22jh0tui7k3z617"
     },
     {
       "id": "mods128",
@@ -27,7 +27,7 @@
       },
       "v1": "#D9h7P~Jf(_732hmX|zTZ420E^|xpBh,o;_4q_;7<1e3uv{D\\3R!2o6bHW(7Lx>3N(.XQ[8(R6!i9b4v=TROnc3<x5?!xO=,3;/4t;2`$TL{%_R3s!}h0^z<xF;UvU3a",
       "v2": "27xgp$gVZ0g3cA3~?KJN!5,yaz\"}Ax~)]M.u_6-j=Y2Vw7NQJ\\>8BO&&h|7T8&L?om?o:#Za64b16n*cfZ\"7\"-]&Q{r^%_9{&C001R7Rm\\-1R+g4z0y.4B-nn75e`{2i",
-      "v3": "r52$h=7WW48i]a,YX-LG{50!clN\\e!jSBvTg##?d#bVRwk}G#%2rOzy^%T6/3WEi,\"L/0krb$\"QkX2vSwJr#8q2\",21hv.{[4@2s7m{2TWn1;_713{NLE^.fu&y4<CW0"
+      "v3": "#b2L5_f6h\"z,Hf5/fv3.W&+2K`oJZfi7|p]j@%w-f4&zF>bh%+/J#<Tu.7k\"Z6%\\jmmQFBqwi>#m6`|uM,^cC_HB%W``[d+3Lhex3%0&zWykZ0<8W.08*u)^N4a^n34E"
     },
     {
       "id": "emoji32",
@@ -42,7 +42,7 @@
       },
       "v1": "|k👌VqUGWas83B2o#e<!:K🔘@g_Tu?0I",
       "v2": "607=%pGTBk1i\\📀ZCeS🕤⏳🍘6g5XakC_",
-      "v3": "🔋F@de*🕜L⚡8V{⭐x🔙D*🌛n81\"EGF6Q7"
+      "v3": "4S📕📆🔧_{💠6TSd🎰👅🎺zl7LG6J@_r"
     },
     {
       "id": "short16",
@@ -54,7 +54,7 @@
       },
       "v1": "3ogujaxijit95mb7",
       "v2": "5fr0thjeyzt8sqbq",
-      "v3": "37vso7e9i2cxd25t"
+      "v3": "3oufdlocw7nhcfzm"
     },
     {
       "id": "unicode",
@@ -66,7 +66,7 @@
       },
       "v1": "59otshv60tdgpsute5tkn1bci0o43sjy5059wljjwu38kydaht44t8yqttoacu6t",
       "v2": "5siiel0blhoo2hm2v03a44mp8k7kbhawurk2prbixtypf0u6zl17q7cxxxuf2kfl",
-      "v3": "410b040wzgc6sec67h22pgqzfq29ofslz5q0hl7iisdsfr6fea2cors5tvjwwaul"
+      "v3": "2yf25n5qch4ji7jodlzc27oa9pxewptru7noy8abyb1yks50h05etmhrxlmt8jol"
     }
   ]
 }

@@ -67,6 +67,7 @@ export {
   rehash0,
   rehash1,
   extendWord,
+  streamRng,
   toInt32,
   type Prng,
 } from "./primitives.ts";

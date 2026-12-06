@@ -233,3 +233,34 @@ export function extendWord(
   }
   return extended;
 }
+
+/**
+ * streamRng — Read a PRNG stream directly from raw bytes.
+ *
+ * Four bytes per draw, consumed little-endian (the convention `scrypt.ts`
+ * uses for every 64-octet block). The result is `uint32 / 2^32`, which is
+ * strictly in `[0, 1)` — the same contract `sfc32` returns, so any caller
+ * that takes a `Prng` cannot tell the two apart.
+ *
+ * EXHAUSTION IS LOUD BY DESIGN. A stream that silently wrapped, repeated,
+ * or returned zero past its end would make a short buffer look like a
+ * working derivation — the exact failure that sizing the buffer correctly
+ * is meant to prevent. It throws instead.
+ *
+ * @param bytes - Source bytes. Its length must be a multiple of 4.
+ * @returns A PRNG that throws `RangeError` once the bytes are spent.
+ */
+export function streamRng(bytes: Uint8Array): Prng {
+  let off = 0;
+  return function next(): number {
+    if (off + 4 > bytes.length) {
+      throw new RangeError(
+        `streamRng exhausted: draw at offset ${off} needs 4 bytes, stream holds ${bytes.length}`,
+      );
+    }
+    const w =
+      (bytes[off] | (bytes[off + 1] << 8) | (bytes[off + 2] << 16) | (bytes[off + 3] << 24)) >>> 0;
+    off += 4;
+    return w / 4294967296;
+  };
+}

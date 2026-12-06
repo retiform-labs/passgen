@@ -1,10 +1,14 @@
 /**
- * The derivation core: seed -> hash -> base36 -> character classes -> 25 rounds.
+ * The derivation core: seed -> KDF -> base36 -> character classes -> rounds.
  *
  * This file reproduces passgen 0.3.x BYTE FOR BYTE for versions 1 and 2, and
- * implements version 3. Every constant, every rounding and every mutation
- * order below is load-bearing; the conformance corpus is the gate, and it will
- * go red if any of them drifts.
+ * implements version 3. The two differ in where the work factor lives: v1/v2
+ * stretch one SHA3 digest through a 25-round cyrb53 chain, while v3 hands the
+ * whole encoded seed to scrypt and runs a single round.
+ *
+ * Every constant, every rounding and every mutation order below is
+ * load-bearing; the conformance corpus is the gate, and it will go red if any
+ * of them drifts.
  *
  * WHY THE ROUND LOOP LOOKS ODD
  * `derivePassword` clones the options, generates once, then loops 24 times:
@@ -28,7 +32,7 @@
  * that behaviour because users' passwords depend on it. See `primitives.ts`.
  */
 
-import { sha3Hex } from "./hash.ts";
+import { sha3Hex, toHex } from "./hash.ts";
 import {
   buildSeedBytes,
   canonicalContext,
@@ -41,10 +45,45 @@ import {
   extendWord,
   rehash0,
   sfc32Factory,
+  streamRng,
+  type Prng,
 } from "./primitives.ts";
+import { scrypt } from "./scrypt.ts";
 import { LEGACY_EMOJI_CPS, type EmojiSetId } from "./emoji-data.ts";
 
 /* ------------------------------------------------------------- constants --- */
+
+/**
+ * Domain separator for the v3 scrypt salt.
+ *
+ * The bare fixed-salt hex is shared with other uses of the same constant
+ * (the audit digest's namespace, the `--salt` CLI surface). Prefixing it here
+ * guarantees the v3 KDF's salt can never collide with any of them, which is
+ * what makes this one input rather than one of several partially-related ones.
+ */
+const SCRYPT_SALT_DOMAIN = "passgen/v3/scrypt|";
+
+/**
+ * Bytes requested from scrypt for a v3 derivation.
+ *
+ * scrypt's final step is a PBKDF2 over the ROMix output, so widening `dkLen`
+ * costs a handful of extra HMAC calls and nothing else — measured at ~175 ms
+ * for 160 bytes and for 5120 bytes alike, at N=2^15. That is why the stream
+ * can simply be asked for in full instead of being stretched from a digest.
+ *
+ *   layout   [ 32-byte base-word head ][ PRNG stream ]
+ *   worst    caps 1 draw/char + symbols 2 + emoji 2 = 5 draws/char
+ *   ceiling  5 * MAX_WORD_LENGTH (128) = 640 draws = 2560 bytes
+ *   total    32 + 2560 = 2592, rounded up to a 64-octet block boundary = 2624
+ *
+ * FIXED, never per-call: the cost must not move with password length, or the
+ * derivation would leak the length through timing. The worst-case test drives
+ * length 128 with emoji at ratio 100 and asserts the stream never runs dry.
+ */
+const V3_DK_LEN = 2624;
+
+/** scrypt cost parameters for v3. N=2^15 r=8 p=1 = 32 MiB. */
+const V3_SCRYPT = { N: 32768, r: 8, p: 1, dkLen: V3_DK_LEN } as const;
 
 /** Minimum password length. */
 export const MIN_WORD_LENGTH = 2 << 3; // 16
@@ -212,8 +251,23 @@ function generateRound(r: Resolved): string {
   // `rehash1(sha3Hex(seed), 16, ...)` would therefore produce SEVENTEEN, which
   // is what the first draft did and what the corpus caught. So the first hash is
   // taken here and the loop covers the remaining 15.
-  let hash = sha3Hex(seed);
-  for (let r = 1; r < (2 << 3); r++) hash = sha3Hex(hash);
+  // v3 takes its base word AND its PRNG stream from the KDF; v1/v2 keep the
+  // 16-round SHA3 chain and three independent sfc32 streams, byte-frozen.
+  let hash: string;
+  let v3stream: Prng | null = null;
+
+  if (r.version === 3) {
+    // The seed is already the fully-encoded, NFC-normalized, length-prefixed
+    // v3 payload, so it is exactly what scrypt should stretch. The result is
+    // split: the head becomes the base word, the tail becomes the stream the
+    // modifier passes draw from.
+    const bytes = scrypt(seed, `${SCRYPT_SALT_DOMAIN}${getSalt()}`, V3_SCRYPT);
+    hash = toHex(bytes.subarray(0, 32));
+    v3stream = streamRng(bytes.subarray(32));
+  } else {
+    hash = sha3Hex(seed);
+    for (let i = 1; i < (2 << 3); i++) hash = sha3Hex(hash);
+  }
 
   let word = BigInt(`0x${hash}`).toString(36);
 
@@ -224,30 +278,46 @@ function generateRound(r: Resolved): string {
   let final = word.slice(0, r.lengthOption);
 
   if (r.useCapitalLetters || r.useSymbols || r.useEmoji) {
-    const [seed0, seed1, seed2] = rehash0(hash, 3, sha3Hex);
+    // v3 runs caps -> symbols -> emoji off ONE continued stream, so each pass
+    // sees fresh bytes. v1/v2 keep three independent streams seeded from the
+    // same hash: re-seeding a second PRNG from bytes the first had already
+    // consumed would correlate the two, and sharing a single sfc32 across all
+    // three would defeat the independence `rehash0` exists to provide.
+    let capsRnd: Prng;
+    let symRnd: Prng;
+    let emojiRnd: Prng;
+
+    if (r.version === 3 && v3stream !== null) {
+      capsRnd = v3stream;
+      symRnd = v3stream;
+      emojiRnd = v3stream;
+    } else {
+      const [seed0, seed1, seed2] = rehash0(hash, 3, sha3Hex);
+      capsRnd = sfc32Factory(seed0);
+      symRnd = sfc32Factory(seed1);
+      emojiRnd = sfc32Factory(seed2);
+    }
 
     if (r.useCapitalLetters) {
-      const rnd = sfc32Factory(seed0);
       final = final
         .split("")
-        .map((c) => (rnd() < 0.5 ? c : c.toUpperCase()))
+        .map((c) => (capsRnd() < 0.5 ? c : c.toUpperCase()))
         .join("");
     }
 
     if (r.useSymbols) {
-      const rnd = sfc32Factory(seed1);
       final = final
         .split("")
         .map((c) =>
-          rnd() > r.symbolRatio
+          symRnd() > r.symbolRatio
             ? c
-            : (SYMBOLS[Math.floor(rnd() * SYMBOLS.length)] ?? c),
+            : (SYMBOLS[Math.floor(symRnd() * SYMBOLS.length)] ?? c),
         )
         .join("");
     }
 
     if (r.useEmoji) {
-      final = applyEmoji(final, r.lengthOption, sfc32Factory(seed2), r.emojiRatio);
+      final = applyEmoji(final, r.lengthOption, emojiRnd, r.emojiRatio);
     }
   }
 
@@ -301,9 +371,10 @@ function applyEmoji(
  * Generate a SINGLE-ROUND password.
  *
  * Exposed because the corpus exercises it directly, and because it is the
- * honest name for what it does. For production use, call
- * {@link derivePassword} — the single round is trivially invertible by
- * comparison.
+ * honest name for what it does. At v1/v2 prefer {@link derivePassword}: a single
+ * round there means 16 SHA3 hashes and no stretching, which is trivially
+ * invertible by comparison. At v3 the two are identical, because scrypt already
+ * carries the work factor.
  *
  * @param opts - Derivation options.
  * @returns The generated password.
@@ -313,16 +384,33 @@ export function generatePassword(opts: DeriveOptions): string {
 }
 
 /**
- * Derive a password through the full 24-round state-mutation chain.
+ * Derive a password. The production entry point.
  *
- * This is the production entry point: 25 generatePassword calls, each 16 SHA3
- * rounds deep.
+ * At v1/v2 this runs the full 25-round cyrb53 state-mutation chain — that is
+ * the frozen legacy behaviour and users' existing passwords depend on it.
+ *
+ * At v3 the chain is gone: scrypt carries the entire work factor, so one round
+ * is all there is to run and this returns exactly what `generatePassword`
+ * returns. That is not the two APIs collapsing; it is the honest statement
+ * that at v3 there is only one round.
  *
  * @param opts - Derivation options.
  * @returns The derived password.
  */
 export function derivePassword(opts: DeriveOptions): string {
   const r: Resolved = { ...resolve(opts) };
+
+  // v3: the KDF carries the entire work factor, so the state-mutation chain is
+  // redundant. It existed to stretch one 256-bit digest into enough characters
+  // to fill a password; scrypt produces as many bytes as the derivation
+  // consumes, so stretching it further would only re-derive what it already
+  // gave us. One round, and the cost is in ROMix where it belongs.
+  //
+  // Consequence worth stating: at v3, `derivePassword` and `generatePassword`
+  // return the same value. That is not a collapse of the two APIs — it is the
+  // honest statement that at v3 there is only one round to run.
+  if (r.version === 3) return generateRound(r);
+
   const mutable = {
     uri: r.uri,
     user: r.user,
@@ -368,16 +456,24 @@ export function derivePassword(opts: DeriveOptions): string {
  *
  * # THE RULE, PER FIELD — collapse exactly where the derivation collapses
  *
- * `uri` and `user` are hashed RAW, with no canonicalization. Round 1 builds the
- * seed (`utf8` for v1/v2, `utf8(nfc(s))` for v3), but rounds 2..24 rehash both
- * fields through `cyrb53`, which iterates UTF-16 CODE UNITS. That second pass
- * destroys any round-1 collapse: NFD and NFC derive different passwords at
- * every version, as do a lone surrogate and U+FFFD. Canonicalizing here would
- * make the digest report "identical parameters" for two calls that are not.
+ * The rule is one sentence, and the per-field answer CHANGED at v3 on
+ * 2026-12-06 when scrypt replaced the 25-round chain. What did not change is
+ * the rule itself.
  *
- * `context` is CANONICALIZED — lone surrogate -> U+FFFD, then NFC. It is not
- * rehashed after round 1, so its collapse survives: a lone surrogate and
- * U+FFFD derive the same v3 password, and the digest must agree.
+ * `uri` and `user`:
+ *   v1/v2 — RAW. Round 1 builds the seed with plain `utf8`, but rounds 2..24
+ *           rehash both fields through `cyrb53`, which iterates UTF-16 CODE
+ *           UNITS. That destroys any round-1 collapse, so NFD vs NFC and
+ *           lone-surrogate vs U+FFFD derive DIFFERENT passwords there.
+ *   v3    — CANONICAL. The seed is `lp(s) = u32be(len(utf8(nfc(s)))) ||
+ *           utf8(nfc(s))` and it is now the derivation's ONLY input, so the
+ *           normalization SURVIVES: those pairs derive the SAME password. The
+ *           digest must say so. (Before the scrypt wiring the chain re-entered
+ *           the raw strings and undid this, which meant v3 never actually
+ *           delivered the NFD/NFC immunity it advertised.)
+ *
+ * `context` is CANONICALIZED at v3 — lone surrogate -> U+FFFD, then NFC — and
+ * withheld entirely at v1/v2, which cannot consume a third namespace axis.
  *
  * `secret` is deliberately NOT a digest field — the master is never hashed into
  * the digest.
@@ -398,11 +494,26 @@ export function buildAuditDigest(opts: DeriveOptions): string {
       // THE RULE, PER STRING FIELD — the digest collapses exactly where the
       // derivation collapses, and nowhere else.
       //
-      // `uri` / `user`: RAW. Rounds 2..24 rehash both through `cyrb53`, which
-      // iterates UTF-16 code units, so any round-1 collapse is destroyed —
-      // NFD vs NFC and lone-surrogate vs U+FFFD all derive DIFFERENT passwords
-      // at every version. Canonicalizing here would report "identical
-      // parameters" for two calls that are not.
+      // `uri` / `user`: RAW at v1/v2, CANONICAL at v3.
+      //
+      // v1/v2 build their seed with plain `utf8`, then rounds 2..24 rehash both
+      // fields through `cyrb53`, which iterates UTF-16 code units. That second
+      // pass destroys any round-1 collapse, so NFD vs NFC and lone-surrogate vs
+      // U+FFFD genuinely derive DIFFERENT passwords there — canonicalizing here
+      // would report "identical parameters" for two calls that are not.
+      //
+      // v3 has no such pass. Its seed is `lp(s) = u32be(len(utf8(nfc(s)))) ||
+      // utf8(nfc(s))`, and after the 2026-12-06 scrypt wiring that seed is the
+      // ONLY input to the derivation — the 25-round chain was removed because
+      // scrypt carries the work factor. So v3's round-1 normalization now
+      // SURVIVES: NFD and NFC in `uri`/`user` derive the SAME password, and the
+      // digest must agree with that or it re-acquires the exact defect this
+      // comment exists to prevent.
+      //
+      // ⚠️ This was previously the opposite at v3, and the reason is worth
+      // recording: the chain was silently undoing v3's own normalization by
+      // re-entering the RAW strings. Removing it made v3 finally deliver the
+      // NFD/NFC immunity `index.ts` advertises.
       //
       // `context`: CANONICALIZED. It is never rehashed after round 1, so its
       // collapse survives: a lone surrogate and U+FFFD derive the SAME v3
@@ -411,8 +522,8 @@ export function buildAuditDigest(opts: DeriveOptions): string {
       //
       // `secret` is not a field at all — the master is never hashed into the
       // digest, which is what makes it safe to share.
-      uri: r.uri,
-      user: r.user,
+      uri: r.version === 3 ? canonicalContext(r.uri) : r.uri,
+      user: r.version === 3 ? canonicalContext(r.user) : r.user,
       lengthOption: r.lengthOption,
       useSymbols: r.useSymbols,
       useCapitalLetters: r.useCapitalLetters,
