@@ -187,3 +187,81 @@ test("cli: omitting --version equals --version 3", () => {
   assert.equal(omitted.status, 0);
   assert.equal(omitted.stdout.trim(), v3.stdout.trim());
 });
+
+/* ------------------------------------ 7. emoji entropy: MEASURED, not labelled --- */
+
+/**
+ * The printed figure is the MEASURED one, and the label is named beside it.
+ *
+ * A REGRESSION test, and it is the whole point of this section: `--entropy` on
+ * an emoji phrase used to print `symbolCount x labelBits`, i.e. 120 bits for 12
+ * symbols out of emoji-1024. That pool holds only 645 DISTINCT glyphs, so the
+ * phrase really carries 111.12 bits. The earlier suite could not see this
+ * because the only emoji-entropy assertion lived in the `--list-emoji-set`
+ * path — the two surfaces each had to be corrected, and only one was.
+ *
+ * Asserting "111.12 appears" alone would pass on a build that printed BOTH
+ * numbers, so the label's absence as a bare claim is asserted too: the line
+ * must carry the measured figure as its stated entropy.
+ */
+test("cli: --emoji-phrase --entropy prints MEASURED bits, not the 120-bit label", () => {
+  const r = run([
+    "--emoji-phrase",
+    "--master",
+    "correct horse battery staple",
+    "--symbol-count",
+    "12",
+    "--entropy",
+  ]);
+  assert.equal(r.status, 0, `stderr: ${r.stderr}`);
+
+  const info = r.stdout.split("\n").find((l) => l.startsWith("# Symbols:"));
+  assert.ok(info, `expected a "# Symbols:" line, got: ${r.stdout}`);
+
+  // The measured figure: 12 x 9.2598 = 111.12.
+  assert.ok(info.includes("111.12"), `must print the measured 111.12 bits: ${info}`);
+
+  // The old defect, stated as the exact string that regressed.
+  assert.ok(
+    !info.includes("~120 bits"),
+    `must NOT claim the 120-bit label as the entropy: ${info}`,
+  );
+
+  // Visibility, not erasure: the label is still named, so a reader sees the
+  // discrepancy rather than a number that silently changed.
+  assert.ok(info.includes("label says 120"), `the label must still be named: ${info}`);
+  assert.ok(info.includes("645 distinct"), `the reason must be named: ${info}`);
+});
+
+test("cli: the two emoji-entropy surfaces agree on the measured figure", () => {
+  // This is the defect class itself: two print sites, one corrected. They must
+  // report the same bits for the same set, or one of them is lying.
+  const phrase = run([
+    "--emoji-phrase",
+    "--master",
+    "agreement-check",
+    "--symbol-count",
+    "12",
+    "--entropy",
+  ]);
+  const listed = run(["--list-emoji-set"]);
+  assert.equal(phrase.status, 0, `stderr: ${phrase.stderr}`);
+  assert.equal(listed.status, 0, `stderr: ${listed.stderr}`);
+
+  const phraseInfo = phrase.stdout.split("\n").find((l) => l.startsWith("# Symbols:"));
+  assert.ok(phraseInfo, `no "# Symbols:" line in: ${phrase.stdout}`);
+  assert.ok(phraseInfo.includes("111.12"), phraseInfo);
+
+  // The list surface states the same 12-symbol figure in its emoji-1024 AND
+  // emoji-2048 blocks. Match the fragment the CLI actually emits — the first
+  // version of this assertion searched for "111.12 at 12 symbols" and the CLI
+  // prints "111.12 bits at 12 symbols", so it failed on its own typo rather
+  // than on the product.
+  const agreeing = listed.stdout
+    .split("\n")
+    .filter((l) => l.includes("111.12 bits at 12 symbols"));
+  assert.ok(
+    agreeing.length >= 2,
+    `both 1024 and 2048 must report 111.12 bits at 12 symbols, got ${agreeing.length}`,
+  );
+});

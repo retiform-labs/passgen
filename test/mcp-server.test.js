@@ -202,4 +202,42 @@ describe('Phase 3: MCP Server Tools', async () => {
     const result = await generateEmojiPhrase.execute({ master: 'test', count: 65 });
     assert.strictEqual(result.isError, true);
   });
+
+  /**
+   * REGRESSION: the tool output used to carry the LABEL as the entropy.
+   *
+   * `estimateEmojiPhraseEntropy` is symbolCount x labelBits, so 12 symbols from
+   * emoji-1024 were reported as "~120 bits theoretical". That pool holds only
+   * 645 DISTINCT glyphs and delivers 9.2598 bits/symbol, i.e. 111.12 bits.
+   *
+   * A tool output is a claim an LLM will repeat verbatim to a human, so an
+   * 8.88-bit overclaim here propagates further than the same bug in a CLI
+   * line. The label must remain VISIBLE (named, not silently replaced) so the
+   * discrepancy cannot be mistaken for a number that was always right.
+   */
+  it('generate_emoji_phrase reports MEASURED entropy, not the label', async () => {
+    const result = await generateEmojiPhrase.execute({ master: 'entropy-check', count: 12 });
+    assert.ok(!result.isError);
+    const text = result.content[0].text;
+
+    assert.ok(text.includes('111.12'), `must report the measured 111.12 bits: ${text}`);
+    assert.ok(!text.includes('~120 bits'), `must NOT report the 120-bit label as truth: ${text}`);
+    assert.ok(text.includes('label says 120'), `the label must still be named: ${text}`);
+    assert.ok(text.includes('645 distinct'), `the reason must still be named: ${text}`);
+  });
+
+  /**
+   * ADVERSARIAL: a count that maps to NO known label disagreement still works.
+   *
+   * The note is conditional on `measured !== label`. A one-symbol phrase is the
+   * smallest legal count and the cheapest place for a formatting branch to
+   * throw or produce `undefined` in the output.
+   */
+  it('generate_emoji_phrase at count 1 never emits an undefined in its note', async () => {
+    const result = await generateEmojiPhrase.execute({ master: 'boundary', count: 1 });
+    assert.ok(!result.isError);
+    const text = result.content[0].text;
+    assert.ok(!text.includes('undefined'), `no undefined in output: ${text}`);
+    assert.ok(!text.includes('NaN'), `no NaN in output: ${text}`);
+  });
 });

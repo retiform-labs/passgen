@@ -27,3 +27,13 @@ dfhack-mcp/
 # Build output. Compiled from src/ by `npm run build`; never committed.
 # The published tarball includes it via package.json "files".
 dist/
+
+# Package and repository archives. A tarball or a bundle is a BUILD OUTPUT:
+# rebuildable from the tree, so it must never be a tracked source of truth.
+# Measured 2026-12-06: a 141 KB tgz and a 152 KB git bundle were both committed
+# and referenced by nothing. One was 0.4.0 shipping in the repo instead of the
+# registry; the other was a snapshot of a tree that git already holds.
+*.tgz
+*.tar.gz
+*.bundle
+*.zip

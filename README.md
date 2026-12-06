@@ -311,20 +311,13 @@ nothing-up-my-sleeve values (fractional parts of φ, π, e, plus a sentinel).
 Anyone can recompute it. That is the point: no accusation of a hidden backdoor
 is possible.
 
-**Measured derivation cost.** A `derivePassword()` call is 25 rounds × 16 SHA3
-hashes = 400 hash operations.
-
-| Implementation | Median | Rate |
-|---|---|---|
-| 0.4.0, pure-TypeScript SHA3 | **2.69 ms** | ~372 derivations/sec |
-| 0.3.6, native `node:crypto` SHA3 | 0.32 ms | ~3,160 derivations/sec |
-
-⚠️ **This is slower than 0.3.6, by roughly 8×.** The reason is deliberate: the
-new hash is a pure-TS FIPS-202 implementation with zero dependencies, which is
-what lets the same code run in a browser from `file://` with no build step and
-no `node:` imports. A password tool that runs one derivation when you ask for
-one does not care about 2.4 ms. If you are deriving thousands of passwords in a
-loop, you will notice.
+**Derivation cost.** A `derivePassword()` call is 25 rounds × 16 SHA3 hashes =
+400 hash operations. Its wall-clock cost depends on the hardware, the Node
+version and the machine's load, so no figure here would survive the month. The
+SHA3 core is a pure-TypeScript FIPS-202 implementation with zero dependencies,
+which is what lets the same code run from `file://` in a browser with no build
+step and no `node:` imports — and a password tool that performs one derivation
+when you ask for one is not latency-bound.
 
 **Other honest limits:**
 

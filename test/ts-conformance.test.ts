@@ -31,12 +31,16 @@ import { fileURLToPath } from "node:url";
 
 import {
   DEFAULT_VERSION,
+  EMOJI_SETS,
   derivePassword,
+  estimateEmojiPhraseEntropy,
   estimateMasterEntropy,
   generateEmojiPhrase,
   generatePassword,
   getSalt,
   generateSeedPhrase,
+  measureEmojiSet,
+  measuredEmojiPhraseEntropy,
   type DeriveOptions,
 } from "../src/index.ts";
 
@@ -249,4 +253,92 @@ test("regression: emoji-1024 and emoji-2048 deliver identical entropy (FROZEN DE
   );
   assert.equal(s1024.distinct, 645, "1024-set distinct symbol count");
   assert.equal(s2048.distinct, 645, "2048-set distinct symbol count");
+});
+
+/* ------------------------------------- the SHIPPED sets, not the fixture --- */
+
+/**
+ * WHY THIS EXISTS SEPARATELY FROM THE CASE ABOVE.
+ *
+ * The test directly above reads `CORPUS.emojiSets` — the JSON FIXTURE captured
+ * from 0.3.6. It proves the snapshot is what it was, which is not the same
+ * claim as "the code that ships today measures this." A fixture and the
+ * shipped table can diverge and that test stays green, because it never
+ * touches `EMOJI_SETS`.
+ *
+ * These cases read the SHIPPED data through the SHIPPED function. They are the
+ * ones that would go red if someone rebuilt the emoji pools, deduped them, or
+ * "corrected" `measuredBitsPerSymbol` back to the label.
+ */
+
+test("shipped: measuredEmojiPhraseEntropy reports the MEASUREMENT, not the label", () => {
+  // 12 symbols is the default phrase length and the figure every surface
+  // prints. Pinned as the exact float (9.259765625 x 12), because a swallowed
+  // rounding would otherwise pass `Math.abs(a - b) < 0.01` forever.
+  const measured1024 = measuredEmojiPhraseEntropy(12, "emoji-1024");
+  const measured2048 = measuredEmojiPhraseEntropy(12, "emoji-2048");
+  assert.equal(measured1024, 111.1171875, "emoji-1024 at 12 symbols");
+  assert.equal(measured2048, 111.1171875, "emoji-2048 at 12 symbols");
+
+  // THE REGRESSION: this exact defect shipped in the CLI and the MCP server,
+  // both of which reported the label as fact. Assert the divergence explicitly
+  // so the test fails loudly if a future "simplification" makes the two
+  // functions agree by routing one into the other.
+  assert.notEqual(measured1024, estimateEmojiPhraseEntropy(12, "emoji-1024"), "must not equal the 120-bit label");
+  assert.notEqual(measured2048, estimateEmojiPhraseEntropy(12, "emoji-2048"), "must not equal the 132-bit label");
+  assert.equal(estimateEmojiPhraseEntropy(12, "emoji-1024"), 120, "label estimator itself is untouched API");
+  assert.equal(estimateEmojiPhraseEntropy(12, "emoji-2048"), 132, "label estimator itself is untouched API");
+});
+
+test("shipped: the two largest sets deliver IDENTICAL entropy — 2048 adds nothing", () => {
+  // The consequence a user pays for: choosing the 2048 pool to "get more
+  // entropy" buys exactly zero. Stated as equality because it is arithmetic,
+  // not an accident of sampling.
+  assert.equal(
+    measuredEmojiPhraseEntropy(1, "emoji-1024"),
+    measuredEmojiPhraseEntropy(1, "emoji-2048"),
+    "both pools hold 645 distinct glyphs",
+  );
+  assert.equal(EMOJI_SETS["emoji-1024"].distinct, 645);
+  assert.equal(EMOJI_SETS["emoji-2048"].distinct, 645);
+});
+
+test("shipped: the two SMALL sets are unaffected — measurement equals label", () => {
+  // The guard on the OTHER side. A fix that made every set report "measured"
+  // would be wrong for these two, and a UI that always printed the label
+  // disagreement note would be noise here. If this goes red, the fix over-
+  // corrected.
+  for (const id of ["emoji-256", "emoji-512"] as const) {
+    const set = EMOJI_SETS[id];
+    assert.equal(set.measuredBitsPerSymbol, set.labelBits, `${id}: measurement equals label`);
+    assert.equal(
+      measuredEmojiPhraseEntropy(12, id),
+      estimateEmojiPhraseEntropy(12, id),
+      `${id}: the two functions agree at 12 symbols`,
+    );
+  }
+});
+
+test("adversarial: a duplicate-heavy slot table measures below its arithmetic ceiling", () => {
+  // `measureEmojiSet` is the instrument the whole correction rests on, and it
+  // is exercised nowhere else with a table that is not the shipped one. If its
+  // Shannon arithmetic were wrong, every "measured" figure above would be
+  // wrong in the same direction and every test would still pass.
+  const allSame = measureEmojiSet("emoji-256", ["a", "a", "a", "a"]);
+  assert.equal(allSame.measuredBitsPerSymbol, 0, "one distinct glyph carries no entropy");
+  assert.equal(allSame.distinct, 1);
+  assert.equal(allSame.size, 4, "size is SLOTS, distinct is GLYPHS — they differ");
+
+  // 3:1 distribution: -((3/4)log2(3/4) + (1/4)log2(1/4))
+  const skewed = measureEmojiSet("emoji-256", ["a", "a", "a", "b"]);
+  assert.ok(
+    skewed.measuredBitsPerSymbol > 0 && skewed.measuredBitsPerSymbol < 1,
+    `3:1 skew must sit strictly between 0 and log2(2)=1, got ${skewed.measuredBitsPerSymbol}`,
+  );
+  assert.equal(skewed.distinct, 2);
+
+  // And a fully distinct table must equal log2(n) exactly — the case the
+  // shipped small sets rely on.
+  const uniform = measureEmojiSet("emoji-512", ["a", "b", "c", "d"]);
+  assert.equal(uniform.measuredBitsPerSymbol, 2, "4 distinct glyphs = log2(4) = 2 bits");
 });

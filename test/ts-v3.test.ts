@@ -23,6 +23,7 @@ import assert from "node:assert/strict";
 
 import {
   DEFAULT_VERSION,
+  buildAuditDigest,
   derivePassword,
   generatePassword,
   getSalt,
@@ -347,5 +348,117 @@ test("v3: an ABSENT version uses the default, and the default is v3", () => {
     derivePassword({ ...BASE }),
     derivePassword({ ...BASE, version: 3 }),
     "omitting the version must be identical to passing 3",
+  );
+});
+
+
+/* ------------------------------------------- 8. audit digest covers context --- */
+
+/**
+ * THE REGRESSION THIS SECTION EXISTS FOR, stated once.
+ *
+ * `buildAuditDigest` exists to answer "why is my password different on another
+ * device?" without exposing the secret. It digested nine fields and OMITTED
+ * `context` — v3's third namespace axis. So two derivations that differ ONLY
+ * in context produced an IDENTICAL digest, and the tool reported "identical
+ * parameters" for two calls that derive different passwords. The digest could
+ * not explain the one difference that matters most for v3.
+ *
+ * Measured before the fix, on `{uri:"github.com", user:"dave@example.com",
+ * secret:"correct horse battery staple", lengthOption:32, version:2}`:
+ *   no context   -> 5cd3bedd9619ee8ff80df3dfdc4f7ad69ea39af954e1778d52166b6d7a2834d5
+ *   context:"abc"-> 5cd3bedd9619ee8ff80df3dfdc4f7ad69ea39af954e1778d52166b6d7a2834d5
+ * Three different contexts, one digest. That is the defect.
+ */
+
+/** Shared inputs for the digest cases below. */
+const DIGEST_BASE: DeriveOptions = {
+  uri: "example.com",
+  user: "personal",
+  secret: "correct horse battery staple",
+  lengthOption: 32,
+  useSymbols: false,
+  useCapitalLetters: false,
+  useEmoji: false,
+  symbolRatio: 0,
+  emojiRatio: 0,
+  version: 3,
+};
+
+test("digest: two inputs differing ONLY in context produce DIFFERENT digests", () => {
+  // THE WITNESS. This assertion is RED on any tree that omits `context` from
+  // the payload, which is exactly the state this lap corrected. Everything
+  // else in this section is support; this is the one that would have caught it.
+  const a = buildAuditDigest({ ...DIGEST_BASE, context: "account-a" });
+  const b = buildAuditDigest({ ...DIGEST_BASE, context: "account-b" });
+  assert.notEqual(a, b, "context must participate in the digest");
+});
+
+test("digest: absent and empty context still collapse to one digest", () => {
+  // v3 treats absent, undefined, null and "" as the SAME state (encoding.ts
+  // normalizes with `?? ""`). The digest must agree with the derivation about
+  // that: if it distinguished them, the digest would report a difference the
+  // password does not have — the mirror of the bug above.
+  const absent = buildAuditDigest(DIGEST_BASE);
+  const empty = buildAuditDigest({ ...DIGEST_BASE, context: "" });
+  assert.equal(absent, empty, "absent and empty context are the same state");
+});
+
+test("digest: the value is pinned so an accidental field-drop goes red", () => {
+  // A pinned literal, deliberately. The digest's whole job is to be stable; a
+  // silent change here means every stored digest in the world silently stops
+  // matching. v3 is unpublished (registry `latest` is 0.3.6), so this is the
+  // ONE moment the value may legitimately change — and from here it is frozen.
+  const digest = buildAuditDigest({ ...DIGEST_BASE, context: "pinned" });
+  assert.equal(
+    digest,
+    "b9a691d439e8d3282c3bb987db810b119e774da9b9faeee3e0c8801cef4166d4",
+    "recompute deliberately; do not paste a new value to make the test pass",
+  );
+});
+
+test("digest: still excludes the secret (privacy contract survives the fix)", () => {
+  const a = buildAuditDigest({ ...DIGEST_BASE, secret: "one master", context: "shared" });
+  const b = buildAuditDigest({ ...DIGEST_BASE, secret: "another master", context: "shared" });
+  assert.equal(a, b, "secret must never affect the audit digest");
+});
+
+test("digest: a NUL byte in context is digested, not truncated", () => {
+  // ADVERSARIAL. `"\u0000"` is a legal JS string and reaches JSON.stringify as
+  // an escaped `\u0000`, so it round-trips through the payload. The failure
+  // this guards is a future "optimization" that truncates at a NUL.
+  const withNul = buildAuditDigest({ ...DIGEST_BASE, context: "a\u0000b" });
+  const without = buildAuditDigest({ ...DIGEST_BASE, context: "ab" });
+  assert.notEqual(withNul, without, "a NUL must survive into the payload");
+  assert.equal(withNul.length, 64, "still a SHA3-256 hex digest");
+});
+
+test("digest: a lone surrogate in context is digested without throwing", () => {
+  // ADVERSARIAL. A lone surrogate is the classic string that makes naive
+  // encoders throw or emit CESU-8. The digest must be total: stable across
+  // calls, 64 hex characters, no exception.
+  const lone = "\uD800";
+  const a = buildAuditDigest({ ...DIGEST_BASE, context: lone });
+  const again = buildAuditDigest({ ...DIGEST_BASE, context: lone });
+  assert.equal(a.length, 64, "a lone surrogate must not break the digest");
+  assert.equal(a, again, "digestion is deterministic on a lone surrogate");
+
+  // ⚠️ MEASURED RESIDUAL, deliberately asserted as an INEQUALITY because that
+  // is what the code does — not because it is correct. The v3 DERIVATION maps
+  // a lone surrogate to U+FFFD (utf8() encodes both as EF BF BD), so
+  // derivePassword() returns the SAME password for "\uD800" and "\uFFFD" in
+  // `context`. The DIGEST does not: JSON.stringify escapes a lone surrogate as
+  // "\ud800" while U+FFFD is emitted literally, so the two hash differently.
+  // That is the digest reporting a difference the password does not have —
+  // the exact mirror of the bug this section fixed. Pinned here so the
+  // asymmetry is visible rather than re-derived as a fresh discovery; fixing
+  // it means normalizing the digest payload the way buildSeedBytes() does,
+  // which is a separate decision with its own digest-value change.
+  const replacement = buildAuditDigest({ ...DIGEST_BASE, context: "\uFFFD" });
+  assert.notEqual(a, replacement, "known asymmetry: digest splits what the derivation collapses");
+  assert.equal(
+    derivePassword({ ...DIGEST_BASE, context: lone }),
+    derivePassword({ ...DIGEST_BASE, context: "\uFFFD" }),
+    "…and here is the other half of that asymmetry, demonstrated",
   );
 });

@@ -39,9 +39,11 @@ Done verifiably means all of:
 - 30 names exported, including internals. `sha3_512` defined but unexported.
 - `CHANGELOG.md` headings are out of order and reference 0.1.0/0.2.0, which
   never published on any scope. Fixed in P1.
-- Cost: 0.436 ms per derivation (~2,293/sec single core), 25 calls to
-  `generatePassword`. Not a memory-hard KDF; security rests on master
-  entropy, which is a documented design choice.
+- Cost: 25 calls to `generatePassword` per derivation, each 16 SHA3 rounds.
+  Wall-clock cost is environment-dependent (hardware, Node version, load) and
+  measured at build time rather than quoted here — a figure in this line would
+  be stale the next time anyone read it. Not a memory-hard KDF; security rests
+  on master entropy, which is a documented design choice.
 - **No Gradle files exist.** The KMP app is greenfield.
 
 ## 3. Prior decisions that bind this work

@@ -27,13 +27,13 @@ import {
   buildAuditDigest,
   classifyStrength,
   derivePassword,
-  estimateEmojiPhraseEntropy,
   estimateMasterEntropy,
   estimatePasswordEntropy,
   formatCrackTime,
   generateEmojiPhrase,
   generateSeedPhrase,
   measureEmojiSet,
+  measuredEmojiPhraseEntropy,
   validateMnemonic,
   DEFAULT_EMOJI_RATIO,
   DEFAULT_SYMBOL_RATIO,
@@ -377,10 +377,27 @@ export function main(argv: string[]): void {
       const phrase = generateEmojiPhrase(cli.master, cli.symbolCount);
       console.log(phrase);
       if (cli.showEntropy) {
-        const bits = estimateEmojiPhraseEntropy(cli.symbolCount);
+        /* The MEASURED figure, never the label.
+         *
+         * This path used to print the label estimate, which is
+         * symbolCount x labelBits: 120 bits claimed for 12 symbols out of
+         * emoji-1024. That pool holds only 645 DISTINCT glyphs, so the phrase
+         * really carries 111.12 bits. An 8.88-bit overclaim, printed as fact,
+         * in the one output a user reads to judge their own mnemonic.
+         *
+         * `--list-emoji-set` already prints the measured figure; this is the
+         * other half of the same correction and it was missed. The label is
+         * still NAMED here when it disagrees, for the same reason it is named
+         * there: hiding it lets a reader assume the label was always right, and
+         * a future session then "fixes" the measurement back to the label. */
         const set = EMOJI_SETS["emoji-1024"];
+        const bits = measuredEmojiPhraseEntropy(cli.symbolCount, "emoji-1024");
+        const labelNote =
+          set.labelBits === set.measuredBitsPerSymbol
+            ? ""
+            : `  |  label says ${cli.symbolCount * set.labelBits} bits, measured is ${bits.toFixed(2)} (only ${set.distinct} distinct glyphs in ${set.size} slots)`;
         console.log(
-          `# Symbols: ${cli.symbolCount}  |  Entropy: ~${bits} bits  |  Set size: ${set.size} (emoji-1024)`,
+          `# Symbols: ${cli.symbolCount}  |  Entropy: ~${bits.toFixed(2)} bits  |  Set size: ${set.size} (emoji-1024)${labelNote}`,
         );
       }
       break;

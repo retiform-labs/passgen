@@ -353,6 +353,18 @@ export function derivePassword(opts: DeriveOptions): string {
  * cannot silently change every historical digest. The field ORDER is part of
  * the frozen format.
  *
+ * `context` IS included, and that is a deliberate correction (2026-12-06). It
+ * was omitted, which made the digest unable to answer the one question it
+ * exists for: two v3 derivations that differ ONLY in context produced the same
+ * digest, so the tool reported "identical parameters" for two calls that
+ * derive different passwords. A digest that cannot explain a difference is
+ * worse than no digest, because it is read as proof that there is none.
+ *
+ * The value change is safe because v3 is unpublished (registry `latest` is
+ * 0.3.6), so no caller has ever persisted a v3 digest. Anyone with a stored
+ * digest from a pre-0.4.0 tree must recompute it; there is no migration,
+ * because there is nothing to migrate from that shipped.
+ *
  * @param opts - Derivation options.
  * @returns A 64-character hex digest.
  */
@@ -369,6 +381,9 @@ export function buildAuditDigest(opts: DeriveOptions): string {
       symbolRatio: r.symbolRatio,
       emojiRatio: r.emojiRatio,
       version: r.version,
+      // v3's third namespace axis. Omitting it collapses two
+      // different derivations onto one digest — see the KDoc above.
+      context: r.context,
     }),
   );
 }

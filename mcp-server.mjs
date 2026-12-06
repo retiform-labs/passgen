@@ -43,7 +43,8 @@ import {
   buildAuditDigest,
   generateSeedPhrase,
   generateEmojiPhrase,
-  estimateEmojiPhraseEntropy,
+  measuredEmojiPhraseEntropy,
+  EMOJI_SETS,
   analyzeMasterStrength,
   formatCrackTime,
   BIP39_CONFIG,
@@ -260,8 +261,33 @@ const tools = [
       }
       try {
         const phrase = generateEmojiPhrase(master, count)
-        const bits = estimateEmojiPhraseEntropy(count)
-        return { content: [{ type: 'text', text: `${phrase}\n\n(${count} symbols, ~${bits} bits theoretical)` }] }
+        /* MEASURED entropy, never the label.
+         *
+         * This printed the label estimator, i.e. count x labelBits: 12 symbols
+         * from the default emoji-1024 pool were reported as "~120 bits
+         * theoretical". That pool holds only 645 DISTINCT glyphs, so the real
+         * figure is 111.12 bits — a silent 8.88-bit overclaim, and a tool
+         * output is a CLAIM a caller will act on.
+         *
+         * The label is still NAMED when it disagrees, so the discrepancy stays
+         * visible instead of being quietly corrected out of existence. */
+        const set = EMOJI_SETS['emoji-1024']
+        const bits = measuredEmojiPhraseEntropy(count, 'emoji-1024')
+        const label = count * set.labelBits
+        /* Compare the QUANTITIES, never their formatted strings.
+         *
+         * The first version of this line compared `bits.toFixed(2)` against
+         * `String(label)` — "96.00" versus "96" — so it read as a discrepancy
+         * for emoji-256, which has none. It only escaped notice because this
+         * tool hardcodes emoji-1024; the moment `count` is joined by a set
+         * parameter it would start printing a warning about a set whose label
+         * is correct. The CLI has always compared `labelBits` against
+         * `measuredBitsPerSymbol`, which is the actual question. */
+        const note =
+          set.labelBits === set.measuredBitsPerSymbol
+            ? `~${bits.toFixed(2)} bits`
+            : `~${bits.toFixed(2)} bits measured (label says ${label}; only ${set.distinct} distinct glyphs in ${set.size} slots)`
+        return { content: [{ type: 'text', text: `${phrase}\n\n(${count} symbols, ${note})` }] }
       } catch (e) {
         return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true }
       }
