@@ -7,16 +7,74 @@ on:
     branches: [main]
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # The full suite, on a Node that can strip TypeScript types.
+  #
+  # The library source and the test suite are .ts, and Node only began executing
+  # TypeScript directly in 22.6 behind a flag, unflagged in 22.18. Node 20
+  # throws ERR_UNKNOWN_FILE_EXTENSION on every .ts file — which is exactly what
+  # this workflow's first run discovered on the 20.x leg.
+  #
+  # That is a TARBALL fact about the tests, not about the package: the published
+  # artifact is dist/*.js, which Node 20 runs perfectly (proved by the job
+  # below). So the two jobs are deliberately not the same job.
+  # ---------------------------------------------------------------------------
   test:
+    name: test (node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        node-version: [20.x, 22.x]
+        node-version: [22.x, 24.x]
     steps:
       - uses: actions/checkout@v4
-      - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
       - run: npm install
       - run: npm test
+
+  # ---------------------------------------------------------------------------
+  # The MINIMUM supported Node, proving the thing a consumer actually receives.
+  #
+  # engines says >=20.19.0, so this job is the one that has to hold that
+  # promise. It builds from source, then runs the built output plus the
+  # pre-existing JavaScript test files — everything that does not need type
+  # stripping. It also asserts the corpus vector through dist/, because a build
+  # that emits nothing would otherwise pass an import check.
+  # ---------------------------------------------------------------------------
+  minimum-node:
+    name: minimum node (20.x, built artifact)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - run: npm install
+      - name: Assert this Node really cannot strip types
+        # If a future 20.x patch adds stripping, this job silently becomes a
+        # duplicate of the matrix above rather than testing the floor. Fail
+        # loudly so the workflow gets updated instead of decaying.
+        run: |
+          node -e 'const f = process.features.typescript;
+                   if (f) { console.error("Node now strips types (" + f + "); fold this job into the matrix."); process.exit(1); }
+                   console.log("confirmed: no type stripping on", process.version);'
+      - run: npm run build
+      - name: The corpus vector, through dist/
+        run: |
+          node --input-type=module -e '
+            const pw = await import("./dist/index.js");
+            const got = pw.derivePassword({ uri: "github.com", user: "dave@example.com",
+              secret: "correct horse battery staple", lengthOption: 32, version: 2 });
+            const want = "31h0jk8h0gcaacztyaazi4scehl1t1ni";
+            if (got !== want) { console.error("MISMATCH:", got); process.exit(1); }
+            console.log("corpus vector OK:", got);
+          '
+      - name: The CLI, from the built output
+        run: |
+          node dist/cli/passgen.js --service github.com --identity dave@example.com \
+            --length 32 --master 'correct horse battery staple' --version 2 \
+            | grep -qx '31h0jk8h0gcaacztyaazi4scehl1t1ni'
+      - name: The JavaScript test files (no type stripping needed)
+        run: node --test test/*.test.js
