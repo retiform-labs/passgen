@@ -1,0 +1,72 @@
+{
+  "capturedFrom": null,
+  "tree": null,
+  "purpose": null,
+  "cases": [
+    {
+      "id": "plain64",
+      "opts": {
+        "uri": "example.com",
+        "user": "personal",
+        "secret": "correct horse battery staple",
+        "lengthOption": 64
+      },
+      "v1": "17mp06x7iqrks5kwfpxt2e1l3np3yyn3gquzoo0eocjtr4rtfg3thrtd381rwobh",
+      "v2": "40qcrfu0r2amjo09yjx22t9sj60tc2gyjtxh80fby7ghncsko05zhj47yxboa79a",
+      "v3": "1k6z23u68w7isifk9gngt2dg1fxjf7oawhfcl6ufyi4qbwm22t30aegfj9ahiaw2"
+    },
+    {
+      "id": "mods128",
+      "opts": {
+        "uri": "example.com",
+        "user": "personal",
+        "secret": "correct horse battery staple",
+        "lengthOption": 128,
+        "useSymbols": true,
+        "useCapitalLetters": true
+      },
+      "v1": "#D9h7P~Jf(_732hmX|zTZ420E^|xpBh,o;_4q_;7<1e3uv{D\\3R!2o6bHW(7Lx>3N(.XQ[8(R6!i9b4v=TROnc3<x5?!xO=,3;/4t;2`$TL{%_R3s!}h0^z<xF;UvU3a",
+      "v2": "27xgp$gVZ0g3cA3~?KJN!5,yaz\"}Ax~)]M.u_6-j=Y2Vw7NQJ\\>8BO&&h|7T8&L?om?o:#Za64b16n*cfZ\"7\"-]&Q{r^%_9{&C001R7Rm\\-1R+g4z0y.4B-nn75e`{2i",
+      "v3": "r52$h=7WW48i]a,YX-LG{50!clN\\e!jSBvTg##?d#bVRwk}G#%2rOzy^%T6/3WEi,\"L/0krb$\"QkX2vSwJr#8q2\",21hv.{[4@2s7m{2TWn1;_713{NLE^.fu&y4<CW0"
+    },
+    {
+      "id": "emoji32",
+      "opts": {
+        "uri": "github.com",
+        "user": "alice",
+        "secret": "hunter2",
+        "lengthOption": 32,
+        "useEmoji": true,
+        "useSymbols": true,
+        "useCapitalLetters": true
+      },
+      "v1": "|k👌VqUGWas83B2o#e<!:K🔘@g_Tu?0I",
+      "v2": "607=%pGTBk1i\\📀ZCeS🕤⏳🍘6g5XakC_",
+      "v3": "🔋F@de*🕜L⚡8V{⭐x🔙D*🌛n81\"EGF6Q7"
+    },
+    {
+      "id": "short16",
+      "opts": {
+        "uri": "a.example",
+        "user": "b",
+        "secret": "c",
+        "lengthOption": 16
+      },
+      "v1": "3ogujaxijit95mb7",
+      "v2": "5fr0thjeyzt8sqbq",
+      "v3": "37vso7e9i2cxd25t"
+    },
+    {
+      "id": "unicode",
+      "opts": {
+        "uri": "xn--caf-dma.example",
+        "user": "josé",
+        "secret": "café 世界",
+        "lengthOption": 64
+      },
+      "v1": "59otshv60tdgpsute5tkn1bci0o43sjy5059wljjwu38kydaht44t8yqttoacu6t",
+      "v2": "5siiel0blhoo2hm2v03a44mp8k7kbhawurk2prbixtypf0u6zl17q7cxxxuf2kfl",
+      "v3": "410b040wzgc6sec67h22pgqzfq29ofslz5q0hl7iisdsfr6fea2cors5tvjwwaul"
+    }
+  ]
+}
