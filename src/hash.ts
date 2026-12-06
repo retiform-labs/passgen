@@ -194,10 +194,31 @@ function squeezeBlock(A: Uint32Array, out: Uint8Array, outOff: number, len: numb
 const RATE_256 = 136; /* (1600 - 2*256) / 8 */
 const RATE_512 = 72;  /* (1600 - 2*512) / 8 */
 
+/**
+ * SHA3-256 (FIPS-202), pure TypeScript.
+ *
+ * The derivation hash. Bit-exact with node `createHash("sha3-256")`, verified
+ * by the hash test vectors and by the conformance corpus. Pure-TS rather than
+ * `node:crypto` so the identical module runs in a browser from `file://` with
+ * no build step and no host dependency.
+ *
+ * @param data - Bytes or a string (encoded as UTF-8).
+ * @returns A 32-byte digest.
+ */
 export function sha3_256(data: Uint8Array | string): Uint8Array {
   return keccak(RATE_256, 32, toBytes(data));
 }
 
+/**
+ * SHA3-512 (FIPS-202), pure TypeScript.
+ *
+ * Used by the emoji encoder, which is defined against a 512-bit digest. Rates
+ * differ per variant (72 bytes here vs 136 for SHA3-256), which is why the rate
+ * is a parameter rather than a constant.
+ *
+ * @param data - Bytes or a string (encoded as UTF-8).
+ * @returns A 64-byte digest.
+ */
 export function sha3_512(data: Uint8Array | string): Uint8Array {
   return keccak(RATE_512, 64, toBytes(data));
 }
@@ -217,6 +238,17 @@ const K256 = new Uint32Array([
 
 const rotr = (x: number, n: number): number => ((x >>> n) | (x << (32 - n))) >>> 0;
 
+/**
+ * SHA-256 (FIPS 180-4), pure TypeScript.
+ *
+ * Needed only for the BIP-39 checksum, which is defined in terms of SHA-256.
+ * Everything else here uses SHA3. Kept in the same file because both share the
+ * byte-oriented `toBytes` helper and because the two are the only hash
+ * primitives the package ships.
+ *
+ * @param data - Bytes or a string (encoded as UTF-8).
+ * @returns A 32-byte digest.
+ */
 export function sha256(data: Uint8Array | string): Uint8Array {
   const msg = toBytes(data);
 
@@ -326,6 +358,17 @@ function toBytes(data: Uint8Array | string): Uint8Array {
   return typeof data === "string" ? utf8(data) : data;
 }
 
+/**
+ * Render bytes as lowercase hex.
+ *
+ * Two hex digits per byte, zero-padded. Not using `Buffer.toString("hex")`
+ * because this file must not import `node:buffer`: the same code runs in a
+ * browser, and a conditional import would make the module host-dependent for
+ * no benefit at this size.
+ *
+ * @param bytes - Raw bytes.
+ * @returns Lowercase hex, 2 characters per input byte.
+ */
 export function toHex(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i++) {
@@ -355,6 +398,15 @@ export function sha3Hex(input: unknown): string {
   return toHex(sha3_256(utf8(String(input))));
 }
 
+/**
+ * SHA3-512 to a lowercase hex string, with the same input contract as
+ * {@link sha3Hex}.
+ *
+ * Exists separately because the emoji encoder needs a 512-bit digest and the
+ * legacy code called it by this name. BYTES PASS THROUGH UNTOUCHED, for the
+ * same double-encoding reason documented on {@link sha3Hex}: re-encoding bytes
+ * above 0x7F would silently change an emoji phrase.
+ */
 export function sha3_512Hex(input: unknown): string {
   if (input instanceof Uint8Array) return toHex(sha3_512(input));
   if (typeof input === "string") return toHex(sha3_512(utf8(input)));

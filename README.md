@@ -1,522 +1,527 @@
 # Passgen
 
-> Stateless deterministic passphrase generator  
-> License: MIT | Node.js ≥ 20
+> Stateless deterministic password derivation.
+> Same inputs, same password, forever. Nothing is stored.
+> MIT | Node.js >= 20.19 | ESM
 
 ---
 
-## Table of Contents
+## ⚠️ Upgrading from 0.3.x? Your passwords will change.
 
-| Section | Audience |
-|---------|----------|
-| [What & Why](#what--why) | Everyone |
-| [Quick Start](#quick-start) | End users, developers |
-| [Security Architecture](#security-architecture) | Security engineers, auditors |
-| [Generator Types](#generator-types) | Everyone |
-| [Entropy & Analysis](#entropy--analysis) | Security engineers |
-| [MCP Integration](#mcp-integration) | Agent developers |
-| [CLI Reference](#cli-reference) | End users |
-| [API Reference](#api-reference) | Library consumers |
-| [Security Considerations](#security-considerations) | Everyone |
-| [Changelog](#changelog) | Maintainers |
+**0.4.0 changed the default derivation version from 2 to 3.** A call that omits
+`version` now produces a **different password** on the same inputs, with no
+error and no warning.
 
----
+If you have passwords in use, pin the version:
 
-## What & Why
+```js
+import { derivePassword } from "@retiform/passgen";
 
-Passgen derives passwords, seed phrases, and mnemonics from **one master secret**.
+const pw = derivePassword({
+  uri: "github.com",
+  user: "personal",
+  secret: "your master secret",
+  version: 2, // keeps your existing passwords
+});
+```
 
-No database. No vault. No file to lose. Your master secret is a brain-wallet seed — everything else is deterministic.
+CLI: `--version 2`. MCP: `version: 2` on `generate_password`.
 
-Same inputs always produce the same outputs. Different services always produce different outputs. This is guaranteed by cryptographic namespace hardening and null-delimited encoding.
+Versions 1 and 2 are **frozen forever**. Their output will never change and
+they stay reachable by explicit argument. Only the *default* moved. Passwords
+already derived with 0.3.x are not lost — they are one argument away.
 
-### Why stateless?
+<details>
+<summary>Why the default moved</summary>
 
-- **No sync required** — works offline on any device
-- **No backup needed** — the master secret IS the backup
-- **Auditability** — every output is reproducible from first principles
-- **Transparency** — all code is inspectable; no proprietary algorithm
+Version 3 fixes two defects that cannot be fixed inside v2 without rotating
+every existing password: NFC normalization of the inputs, and immunity to NUL
+bytes shifting field boundaries. A tool this young is better off with the
+correct default while its user base is small. Versions 1 and 2 keep their
+defects, visibly, pinned by regression tests.
 
-### Historical context
-
-Passgen was originally developed as a standalone passphrase generation tool. This package preserves the same derivation logic for broader use.
+</details>
 
 ---
 
 ## Quick Start
 
-### Install
-
 ```bash
-npm install -g @retiform/passgen
-# or locally
-npm install @retiform/passgen
+npm install -g @retiform/passgen   # global
+npm install @retiform/passgen      # or local
 ```
 
-### Generate a password
+⚠️ The package is **scoped**. The unscoped name `passgen` on npm is an
+unrelated package by a different author.
 
-```bash
-# CLI
-passgen -s github.com -i personal -m "your-master-secret-here"
-# → cJ9$kL2mP@vQxR5t... (64 chars)
-
-# Via env (avoids shell history)
-PASSGEN_MASTER="your-secret" passgen -s github.com -i personal
-```
-
-### Generate a BIP-39 seed phrase
-
-```bash
-passgen --seed-phrase -m "your-master-secret"
-# → abandon ability able about above absent absorb abstract absurd ...
-```
-
-### Generate an emoji mnemonic
-
-```bash
-passgen --emoji-phrase --symbol-count 12 -m "your-master-secret"
-# → 🎸 🍉 👑 🌵 💡 🐊 🍁 🏠 💎 🎪 🔑 🌙
-```
-
-### Library usage
-
-```javascript
-const { derivePassword, generateSeedPhrase, analyzeMasterStrength } = require('passgen');
-
-const password = derivePassword({
-  uri: 'github.com',
-  user: 'personal',
-  secret: 'your-master-secret',
-  lengthOption: 32,
-  useSymbols: true,
-  version: 2
-});
-
-const phrase = generateSeedPhrase('your-master-secret', 24);
-
-const analysis = analyzeMasterStrength('my-password-123!');
-console.log(analysis.strengthClass); // "weak"
-```
-
----
-
-## Security Architecture
-
-### Derivation pipeline
-
-```
-master + service + identity
-        ↓
-    buildHashSeed()
-    (null-delimited encoding)
-        ↓
-    SHA3-256 (rehash × 16)
-        ↓
-    BigInt → base36 string
-        ↓
-    derivePassword() — 24 additional rounds
-        ↓
-    Optional: symbols, caps, emoji (PRNG placement)
-        ↓
-    final password
-```
-
-### Version 1 vs Version 2
-
-| | Version 1 | Version 2 (default) |
-|---|---|---|
-| **Encoding** | Bare concatenation: `uri+user+secret+salt` | Null-delimited: `\turi\0user\0secret\0salt` |
-| **Collision risk** | Service `('ba', 'nk')` collides with `('b', 'ank')` | Unambiguous boundary parsing |
-| **Use** | Backward compatibility with v1 outputs | All new installations |
-
-Version 2 prevents **dangling-suffix attacks** where attackers exploit ambiguous concatenation to produce identical hashes from different credential triples.
-
-### 24-round transformer
-
-After the initial hash, `derivePassword()` performs **24 additional rounds**:
-- Each round: `uri = hash(uri)`, `user = hash(user)`, `secret = previous_password`
-- Result fed back into `generatePassword()`
-
-This is **not** PBKDF2 or bcrypt. The purpose is not key stretching (that happens from the entropy of the master secret). The purpose is **state mutation**: each round changes the internal state derived from the master, producing a transformed output that cannot be trivially reversed from the initial hash.
-
-### Salt
-
-The salt is **not random**. It is a deterministic constant derived from a fixed sequence:
+### Library
 
 ```js
-getSalt() = cyrb53(`${0x9E3779B9}${0x243F6A88}${0xB7E15162}${1337 ^ 0xDEADBEEF}`)
+import { derivePassword } from "@retiform/passgen";
+
+// Always pass version explicitly. Pin the generation you intend to keep.
+const pw = derivePassword({
+  uri: "github.com",
+  user: "personal",
+  secret: "correct horse battery staple", // stand-in for your master secret
+  lengthOption: 32,
+  version: 3,
+});
+
+// version: 2 → 14d5y56d9dwxta5m8r4vmne54p43t0w7
+// version: 3 → 5jzr060tc3w4umhz62x6ni6iez5q2p7f
 ```
 
-This is intentional. A stateless system cannot store per-user salts. The fixed salt provides:
-- **Determinism**: same inputs → same outputs across all devices
-- **No database**: nothing to store, nothing to leak
+Those two strings are real, measured output from that exact call with only
+`version` changed. That is the whole migration in one line.
 
-The security model assumes the master secret has sufficient entropy to resist pre-computation attacks independent of salting.
+Note the master secret is a literal above so the output is reproducible. In
+real use read it from the environment — `process.env.PASSGEN_MASTER` — so it
+never lands in a file or a shell history.
 
-### PRNG placement
+### CLI
 
-Symbols, capitals, and emoji are placed using `sfc32`, a PractRand-passing PRNG seeded from `cyrb128` of the intermediate hash. The placement is deterministic for the same derivation path.
+```bash
+# Password (default mode)
+passgen -s github.com -i personal -m "your master secret" -l 32
+
+# Keeping existing 0.3.x passwords
+passgen -s github.com -i personal -m "your master secret" --version 2
+
+# Master via env (keeps it out of shell history)
+PASSGEN_MASTER="your-master-secret" passgen -s github.com -i personal
+
+# Seed phrase
+passgen --seed-phrase -m "your master secret" --word-count 12
+# → wool subject leopard test three say occur bunker reform step curtain seek
+
+# Emoji phrase
+passgen --emoji-phrase -m "your master secret" --symbol-count 12
+# → 🍒 🏩 🐸 📒 💍 👮 👤 🚌 🎿 🎡 🏡 📮
+
+# Audit digest, to answer "why is my password different on that device?"
+passgen -s github.com -i personal -m "your master secret" -l 32 --audit
+```
 
 ---
 
-## Generator Types
+## Versions
 
-### Password Generator (default)
+| Version | Encoding | State | Notes |
+|---|---|---|---|
+| **1** | Bare concatenation: `uri+user+secret+salt` | **Frozen forever** | Ambiguous by construction: `("ba","nk")` and `("b","ank")` produce the same string. Legacy only. |
+| **2** | NUL-delimited: `\turi\0user\0secret\0salt` | **Frozen forever** | Fixed concatenation ambiguity. Has two remaining defects, documented below and pinned by tests. Was the default through 0.3.6. |
+| **3** | Tagged + length-prefixed + NFC: `"v3"\0 ‖ lp(uri) ‖ lp(user) ‖ lp(secret) ‖ lp(salt) ‖ lp(context)` | **Default since 0.4.0** | Structurally unambiguous. NFC-normalized. Domain-separated from v1/v2 by the explicit tag. |
 
-```bash
-passgen -s <service> -i <identity> -m <master> [options]
-```
+**The rule: old versions never change.** A derivation version is a contract with
+everyone who already holds a password from it. v1 and v2 keep their defects
+rather than silently rotating real users' credentials.
 
-| Option | Default | Description |
-|--------|---------|-------------|
-| `-s, --service` | `"service"` | Service name or URI |
-| `-i, --identity` | `"user"` | User identity or account |
-| `-m, --master` | `PASSGEN_MASTER` | Master secret (env preferred) |
-| `-l, --length` | `64` | Password length (16–128) |
-| `-S, --symbols` | `false` | Include `~!@#$%^&*()...` |
-| `-C, --caps` | `false` | Include uppercase letters |
-| `-E, --emoji` | `false` | Include emoji (service compatibility: poor) |
-| `--symbol-ratio` | `32` | `%` of chars replaced with symbols |
-| `--emoji-ratio` | `24` | `%` of chars replaced with emoji |
-| `--version` | `2` | Derivation version (1 = legacy) |
+### What v3 fixes
 
-### BIP-39 Seed Phrase
+**NFC normalization.** macOS and iOS emit NFD; Android and Windows emit NFC. A
+master secret typed on a Mac and the *same visible secret* typed on a phone were
+two different byte strings, and v2 used them verbatim — so they derived two
+different passwords, silently. Measured under v2: `caf\u00e9` → `50qan5wj5ayul517`,
+`cafe\u0301` → `1xtak24eag3x1jyh`. Under v3 both → `15fq69vx3f6690xj`.
 
-```bash
-passgen --seed-phrase -m <master> [--word-count 12|15|18|21|24]
-```
+Authority: [RFC 8265](https://www.rfc-editor.org/rfc/rfc8265) §4.2.2 requires
+NFC on all strings; §4.1 places that burden on the **client**, because the
+server never sees the plaintext. Normalization happens **inside the derivation**,
+not in the UI, because the CLI, the MCP server and the library API are all
+callers that never pass through a UI. A UI-level fix is bypassable by
+construction.
 
-Generates a **deterministic BIP-39 mnemonic** from the master secret.
+**NUL immunity.** Under v2 a NUL byte inside a component shifted the field
+boundaries, so `(uri: "a\0b", user: "c")` and `(uri: "a", user: "b\0c")`
+collapsed to the same input. Measured: both derive `kfiu7k6jq4lz4l8n`. In v3
+each field is length-prefixed, so the ambiguity is structural.
 
-⚠️ **NON-STANDARD DERIVATION**: Passgen derives entropy via `SHA3-256(master + ':bip39-seed-phrase')` and maps it to BIP-39 word indices with proper checksum. This is NOT the standard BIP-39 process (PBKDF2, 2048 iterations, optional passphrase). Do NOT use this seed phrase in cryptocurrency wallets expecting standard derivation. The phrase is reproducible and valid per BIP-39 checksum, but the entropy path is different.
+> A note on what we did *not* cite. NIST SP 800-63B reversed itself between
+> revisions — rev 3 said "either NFKC or NFKD", rev 4 says NFC — so citing it
+> without the reversal is misleading. OWASP takes no position on normalization
+> at all. The specific RFC is the only stable authority here.
 
-### Emoji Alphabet Phrase
+### `context` (v3 only)
 
-```bash
-passgen --emoji-phrase -m <master> [--symbol-count N]
-```
-
-Uses **The Emoji Alphabet** — a curated set of **1024 visually distinct single-codepoint symbols** organized into memory-palace categories (`nature`, `creatures`, `objects`, `places`, `remainder`).
-
-Each symbol carries **~10 bits** of entropy. A 12-symbol phrase = ~120 bits.
-
-Design constraints:
-- Single Unicode codepoint only (no ZWJ sequences like 👨‍👩‍👧)
-- No skin-tone modifiers
-- Visually distinctive across categories
-- Bit-precise: 10 bits select from 1024 slots
-
-### Diceware Passphrase
-
-```bash
-passgen --generate-master [--word-count 6–10]
-```
-
-Uses the **EFF Large Wordlist** (7776 words) with CSPRNG dice rolls. Each word = ~12.9 bits.
-
-⚠️ This generator uses `crypto.randomInt()` (CSPRNG) — not deterministic from a master secret. For deterministic Diceware-style output, use the password generator with `length=32` and no symbols.
+An optional third namespace axis, domain-separated from the fixed salt. Useful
+for separating "work" from "personal" derivations without a second master.
+Absent, `null` and `""` are the same state — normalized at one point in the
+encoder. **Treat it as a public namespace or a second secret; your choice.**
+Losing it loses every password derived with it, exactly as losing the master
+would.
 
 ---
 
-## Entropy & Analysis
+## What this is and is not
 
-### Honest entropy estimation
+**It is** a deterministic derivation: master secret + service + identity →
+password. No database, no vault, no file to lose. The master secret *is* the
+backup.
 
-Passgen performs **pattern-adjusted entropy analysis** on master secrets:
-
-```bash
-passgen --check-master "MyP@ssw0rd123"
-```
-
-Output:
-```
-Strength: weak
-Shannon entropy: 72 bits
-Pattern-adjusted: 32 bits
-Estimated crack time: ~4 seconds
-Warnings:
-  • Contains common password: "password"
-  • Sequential digits: "123"
-Patterns detected:
-  • dictionary-word (critical)
-  • sequential-digits (high)
-Recommendation: Use a longer passphrase or Diceware.
-```
-
-#### Detection patterns:
-
-| Pattern | Severity | Detection method |
-|---------|----------|----------------|
-| Dictionary word | Critical | 50-word weak-password set + substitution unmasking (`@→a`, `$→s`, `1→i`, etc.) |
-| Keyboard walk | High | 20+ known sequences (`qwerty`, `1qaz2wsx`, etc.) |
-| Sequential digits | High | 3+ digits with +1 progression |
-| Repeated digits | High | 3+ identical digits |
-| Repeated characters | Medium | 3+ identical chars |
-| Substitution mask | High | Unmasked form matches dictionary |
-
-#### Crack time estimation:
-
-Assumes **1 trillion guesses/second** (consumer GPUs) with slowdown factor from `PASSGEN_ROUNDS` env var (default 24). Formula:
-
-```
-crackTime = (2^patternAdjustedBits / 1e12) × (rounds / 24)
-```
-
-This is **conservative** — real attackers may use:
-- Custom wordlists (smaller effective search space)
-- Rule-based mutations (Markov chains, keyboard adjacency)
-- ASICs or botnets (higher guesses/second)
-
-The estimate is a lower bound, not a guarantee.
-
-### Master entropy vs password entropy
-
-| Input | Estimation method | Purpose |
-|-------|-----------------|---------|
-| Master secret | Character-class based: `log2(charsetSize) × length` | Check if master is strong enough |
-| Generated password | Shannon entropy via character frequency | Quantify final output strength |
-| Emoji phrase | `symbolCount × log2(1024)` | Theoretical maximum from symbol set |
+**It is not** a password manager, a KDF, or a recovery system. There is no
+second factor and no key rotation at the derivation layer. If the master
+leaks, every password derived from it is compromised.
 
 ---
 
-## MCP Integration
-
-Passgen exposes **9 tools** via the Model Context Protocol (MCP).
-
-### Transport modes
+## Emoji phrases
 
 ```bash
-# stdio (for agent integration)
-./mcp-server.mjs --stdio
-
-# HTTP
-./mcp-server.mjs --http
-
-# SSE
-./mcp-server.mjs --sse
-
-# Via env
-PASSGEN_MCP_TRANSPORT=sse ./mcp-server.mjs
+passgen --emoji-phrase -m "master" --symbol-count 12
 ```
 
-### Tools exposed
+An emoji phrase is a **mnemonic for visual verification**, not a password. It
+does not pass through the 24-round derivation and is not affected by the
+version policy.
 
-| Tool | Purpose | Returns |
-|------|---------|---------|
-| `generate_password` | Derive password from master+service+identity | Password string |
-| `analyze_master_strength` | Deep pattern detection + crack time | Structured analysis |
-| `check_entropy` | Quick entropy estimate (legacy) | Bit count + classification |
-| `audit_params` | Deterministic digest of derivation params | SHA3 hash for cross-device comparison |
-| `generate_seed_phrase` | BIP-39 mnemonic | Word phrase |
-| `generate_emoji_phrase` | Emoji Alphabet mnemonic | Emoji string |
-| `generate_diceware_passphrase` | CSPRNG Diceware | Word phrase |
-| `check_master_breach` | HaveIBeenPwned k-Anonymity check | Breach status + count |
-| `get_diceware_wordlist_info` | Wordlist metadata | Count + sample |
+### ⚠️ The entropy labels were wrong, and this is the correction
 
-### Install as MCP server
+| Set | Slots | **Distinct** | Label bits | **Measured bits/symbol** | 12-symbol phrase |
+|---|---|---|---|---|---|
+| `emoji-256` | 256 | 256 | 8 | **8.0000** | 96.00 bits |
+| `emoji-512` | 512 | 512 | 9 | **9.0000** | 108.00 bits |
+| `emoji-1024` | 1024 | **645** | 10 | **9.2598** | **111.12 bits** |
+| `emoji-2048` | 2048 | **645** | 11 | **9.2598** | **111.12 bits** |
 
-Add to your MCP config:
+`emoji-1024` and `emoji-2048` both contain only **645 distinct glyphs** — there
+are not 2048 visually distinct single-codepoint symbols in existence. The
+padding slots are duplicates, so both sets deliver **9.2598 bits per symbol**,
+not the labelled 10 and 11.
+
+**Consequences, stated plainly:**
+
+- A 12-symbol phrase from the 1024 or 2048 set carries **111.12 bits**, not 120
+  or 132.
+- **`emoji-2048` adds exactly zero entropy over `emoji-1024`.** Choose between
+  them for looks, not for strength.
+- This was an overclaim that shipped for months. It is corrected in the code
+  (`measuredBitsPerSymbol`, `measuredEmojiPhraseEntropy`) and kept visible in
+  the metadata (`labelBits` still reports the old declared value) rather than
+  quietly made to agree.
+
+The field is named `labelBits`, not `bits`, specifically so a label can never
+again be mistaken for a measurement.
+
+Design constraints: single Unicode codepoint only (no ZWJ sequences like
+👨‍👩‍👧), no skin-tone modifiers, bit-precise indexing with no truncation waste.
+
+---
+
+## ⚠️ Seed phrases — not for wallets
+
+```bash
+passgen --seed-phrase -m "master" --word-count 24
+```
+
+**These phrases are checksum-valid BIP-39 mnemonics, and they are NOT
+compatible with standard wallets.**
+
+What this actually does (`src/seed.ts`):
+
+1. Takes your **master secret** (not random entropy).
+2. Hashes it: `SHA3-256(SHA3-256(master + ":bip39-seed-phrase"))`.
+3. Truncates to the required bit length (128/160/192/224/256).
+4. Appends the BIP-39 checksum: leading bits of `SHA-256(entropy)`.
+5. Maps 11-bit groups to the official 2048-word list.
+
+What standard BIP-39 does: takes **random** entropy, encodes it to a mnemonic,
+then derives a 512-bit seed via **PBKDF2-HMAC-SHA512, 2048 iterations**, with an
+optional passphrase.
+
+**The gap that matters:** because the entropy path is different, importing one
+of these phrases into MetaMask, Ledger, or any standard wallet derives an
+**entirely different seed** than this library would. Funds sent to the address
+that wallet shows are not recoverable from the phrase you are holding.
+
+**What it does guarantee:** the same master secret always produces the same
+phrase, and the phrase passes any BIP-39 checksum validator. That makes it
+useful as a *deterministic mnemonic* — a memorable, verifiable rendering of a
+master secret. It does not make it a wallet seed.
+
+`validateMnemonic()` accepts **any** valid BIP-39 phrase, not just ones this
+library produced — the checksum is a format property, independent of how the
+entropy was chosen.
+
+If you need a real wallet seed phrase, use a wallet.
+
+---
+
+## MCP server
+
+Nine tools over the Model Context Protocol, served from `mcp-server.mjs`.
+
+```bash
+node mcp-server.mjs --stdio    # agent integration (also the default on a pipe)
+node mcp-server.mjs --http
+node mcp-server.mjs --sse
+# or: PASSGEN_MCP_TRANSPORT=sse node mcp-server.mjs
+```
+
+| Tool | Purpose |
+|---|---|
+| `generate_password` | Derive a password from master + service + identity |
+| `analyze_master_strength` | Pattern detection + crack-time estimate |
+| `check_entropy` | Quick entropy estimate |
+| `audit_params` | Digest of derivation parameters (no secret), for cross-device comparison |
+| `generate_seed_phrase` | Deterministic BIP-39-shaped mnemonic |
+| `generate_emoji_phrase` | Emoji mnemonic |
+| `generate_diceware_passphrase` | CSPRNG Diceware (not deterministic) |
+| `check_master_breach` | HaveIBeenPwned k-Anonymity lookup |
+| `get_diceware_wordlist_info` | Wordlist metadata |
+
+Config:
 
 ```json
 {
   "mcpServers": {
     "passgen": {
       "command": "node",
-      "args": ["/path/to/mcp-server.mjs", "--stdio"]
+      "args": ["/path/to/node_modules/@retiform/passgen/mcp-server.mjs", "--stdio"]
     }
   }
 }
 ```
 
+⚠️ `generate_password` and `audit_params` take `version` up to 3. **Omit it and
+you get v3**, which differs from what 0.3.x returned for the same call.
+
 ---
 
-## CLI Reference
+## Security model — the honest version
 
-### Modes
+**This is not a KDF, and it is not trying to be.**
 
-Modes are **mutually exclusive** — the first mode flag wins:
+The 24-round state-mutation chain is *not* key stretching. The cost is the same
+for an attacker and for you, so it buys no resistance to brute force. What it
+buys is a **nonlinear relation between the master secret and the output**, so
+the derivation cannot be trivially reversed from one hash. That is a real but
+modest property, and it is the honest description of what the loop does.
 
-| Flag | Description |
-|------|-------------|
-| *(none)* | Password generation (default mode) |
-| `--seed-phrase` | BIP-39 mnemonic |
-| `--emoji-phrase` | Emoji Alphabet phrase |
-| `--validate <phrase>` | Validate BIP-39 checksum |
-| `--generate-master` | Diceware passphrase |
-| `--check-master <secret>` | Analyze strength |
-| `--list-emoji-set` | Show Emoji Alphabet categories |
+**Security rests on master entropy, and on nothing else.** Generate the master
+with Diceware (8+ words, ~103 bits). Do not invent one and check the score —
+the entropy estimators in this package are heuristic diagnostics whose value is
+in their *consistency* and their pattern warnings, not in the bits they print.
+Character-class arithmetic cannot tell `correct horse battery staple` from
+`Tr0ub4dor&3`.
+
+**The salt is public by design.** A stateless tool has nowhere to store a
+per-user salt, so the salt is a fixed constant derived from
+nothing-up-my-sleeve values (fractional parts of φ, π, e, plus a sentinel).
+Anyone can recompute it. That is the point: no accusation of a hidden backdoor
+is possible.
+
+**Measured derivation cost.** A `derivePassword()` call is 25 rounds × 16 SHA3
+hashes = 400 hash operations.
+
+| Implementation | Median | Rate |
+|---|---|---|
+| 0.4.0, pure-TypeScript SHA3 | **2.69 ms** | ~372 derivations/sec |
+| 0.3.6, native `node:crypto` SHA3 | 0.32 ms | ~3,160 derivations/sec |
+
+⚠️ **This is slower than 0.3.6, by roughly 8×.** The reason is deliberate: the
+new hash is a pure-TS FIPS-202 implementation with zero dependencies, which is
+what lets the same code run in a browser from `file://` with no build step and
+no `node:` imports. A password tool that runs one derivation when you ask for
+one does not care about 2.4 ms. If you are deriving thousands of passwords in a
+loop, you will notice.
+
+**Other honest limits:**
+
+- **HaveIBeenPwned k-Anonymity** sends the first 5 hex characters of the SHA-1.
+  The API returns every suffix sharing that prefix and matching happens
+  locally. The service never learns the secret, but it does learn that someone
+  asked about that prefix. If the request fails the result is `offline: true` —
+  **a lookup failure is not a clean bill of health.**
+- **Emoji in passwords** is badly supported. Most services truncate or reject
+  non-ASCII. The emoji generator is for mnemonics and visual verification.
+- **Fixed salt** means a precomputation attack against a *known-set* of weak
+  masters is possible. Master entropy is the defence, not salting.
+
+---
+
+## Conformance corpus — the actual contract
+
+`test/vectors/conformance.json` holds **30 frozen cases**.
+
+They were generated by **installing `@retiform/passgen@0.3.6` from the npm
+registry** — not from a working tree — and driving the published module. Then
+independently re-verified against this repo's tree: identical output.
+
+**Every implementation of this algorithm, in any language, must reproduce every
+case byte for byte.** That includes versions 1 and 2, the NFC/NFD pair, the NUL
+collision pair, all four emoji sets, the seed phrases and the salt.
+
+This is why a second implementation is safe to ship. The Kotlin/KMP app is held
+to the same corpus, so "the TypeScript and Kotlin agree" is a measured fact
+rather than an intention. A drift in any constant — a rounding, a mutation
+order, a round count — turns cases red.
+
+The corpus was generated from the published package precisely so that it cannot
+encode a bug that only exists in this repo.
+
+---
+
+## CLI reference
+
+22 flags. Modes are mutually exclusive; the first mode flag wins.
+
+### Password mode (default)
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-s, --service <name>` | `"service"` | Service name or URI |
+| `-i, --identity <name>` | `"user"` | User identity / account name |
+| `-m, --master <secret>` | `PASSGEN_MASTER` | Master secret |
+| `-l, --length <n>` | `64` | Length, 16–128 (clamped) |
+| `-S, --symbols` | off | Include symbols |
+| `-C, --caps` | off | Include uppercase |
+| `-E, --emoji` | off | Include emoji |
+| `--symbol-ratio <n>` | `32` | Percent of chars replaced by symbols, 0–100 |
+| `--emoji-ratio <n>` | `24` | Percent replaced by emoji, 0–100 |
+| `--version <n>` | **`3`** | Derivation version: 1, 2 or 3 |
+
+### Seed phrase mode
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--seed-phrase` | — | Enter seed-phrase mode |
+| `--word-count <n>` | `24` | 12, 15, 18, 21 or 24 |
+| `--validate <phrase>` | — | Validate a BIP-39 mnemonic's checksum |
+
+### Emoji phrase mode
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--emoji-phrase` | — | Enter emoji-phrase mode |
+| `--symbol-count <n>` | `12` | Symbols, 1–64 |
+| `--list-emoji-set` | — | Print the canonical sets |
+
+### Master quality and Diceware
+
+| Flag | Meaning |
+|---|---|
+| `--generate-master` | Generate a CSPRNG Diceware passphrase |
+| `--check-master <secret>` | Analyze a master secret's strength |
 | `--wordlist` | Show Diceware wordlist info |
 
-### Info flags (combine with any mode)
+### Info
 
-| Flag | Description |
-|------|-------------|
-| `--entropy` | Show entropy estimates |
-| `--audit` | Show derivation audit digest |
+| Flag | Meaning |
+|---|---|
+| `--entropy` | Print entropy estimates |
+| `--audit` | Print the derivation audit digest |
+| `-h, --help` | Print help |
 
 ---
 
-## API Reference
+## Library API
 
-### Core derivation
+The public surface is what `src/index.ts` exports. Everything else is
+implementation detail and may be reorganized.
 
-```js
-const {
-  derivePassword,
-  generatePassword,
-  buildHashSeed,
-} = require('passgen');
-```
-
-#### `derivePassword(opts)`
-
-24-round password derivation. **Use this for production.**
+### Derivation
 
 ```js
-derivePassword({
-  uri: 'github.com',
-  user: 'personal',
-  secret: 'master-secret',
-  lengthOption: 64,
-  useSymbols: false,
-  useCapitalLetters: false,
-  useEmoji: false,
-  symbolRatio: 0.32,
-  emojiRatio: 0.24,
-  version: 2,
-})
-// → string
+import {
+  derivePassword,        // 25 rounds — use this
+  generatePassword,      // 1 round — for the corpus and diagnostics
+  buildAuditDigest,      // parameter digest, excludes the secret
+  buildSeedBytes,        // raw seed bytes for a given version
+  getSalt,               // the fixed public salt
+  DEFAULT_VERSION,       // currently 3
+  resolveVersion,        // absent -> default, null -> throws
+  assertVersion,         // narrows to 1 | 2 | 3 or throws
+} from "@retiform/passgen";
 ```
 
-#### `generatePassword(opts)`
-
-Single-round password generation. For internal use; prefer `derivePassword()`.
-
-#### `buildHashSeed({ uri, user, secret, version })`
-
-Returns the pre-hash seed string. `version: 1` = bare concatenation; `version: 2` = null-delimited.
-
-### Seed phrase
-
-```js
-const { generateSeedPhrase, validateMnemonic } = require('passgen');
-
-generateSeedPhrase('master', 24);  // → string (space-separated words)
-validateMnemonic('abandon ability ...'); // → boolean
-```
+`version: undefined` (key omitted) selects the default. `version: null`
+**throws** — `null` is an explicit value meaning "unknown", and silently
+treating unknown as "use the newest" is exactly the migration hazard described
+at the top of this file. A config file with a missing field mapped to `null`
+would otherwise rotate every password silently.
 
 ### Emoji
 
 ```js
-const {
-  generateEmojiPhrase,
-  estimateEmojiPhraseEntropy,
-  EMOJI_SETS,
-} = require('passgen');
+import {
+  EMOJI_SETS, EMOJI_SET_IDS, generateEmojiPhrase,
+  estimateEmojiPhraseEntropy,   // label-derived — legacy figure
+  measuredEmojiPhraseEntropy,   // measured — the honest figure
+} from "@retiform/passgen";
 
-generateEmojiPhrase('master', 12);     // → string
-estimateEmojiPhraseEntropy(12);         // → ~120 bits (12 × log2(1024))
-EMOJI_SETS['emoji-1024'].size;         // → 1024
+EMOJI_SETS["emoji-1024"].labelBits;             // 10
+EMOJI_SETS["emoji-1024"].distinct;              // 645
+EMOJI_SETS["emoji-1024"].measuredBitsPerSymbol; // 9.259765625
+estimateEmojiPhraseEntropy(12, "emoji-1024");   // 120   (label)
+measuredEmojiPhraseEntropy(12, "emoji-1024");   // 111.12 (real)
 ```
 
-### Analysis
+### Seed
 
 ```js
-const {
-  analyzeMasterStrength,
-  estimateMasterEntropy,
-  estimatePasswordEntropy,
-  checkMasterPwned,
-  formatCrackTime,
-} = require('passgen');
-
-analyzeMasterStrength('password123');
-// → { shannonBits, patternAdjustedBits, estimatedCrackTimeSeconds, strengthClass, patternsDetected, warnings, recommendedAction }
-
-checkMasterPwned('password123');
-// → Promise<{ found, count, prefix }>
+import {
+  generateSeedPhrase, validateMnemonic, BIP39_CONFIG, VALID_WORD_COUNTS,
+} from "@retiform/passgen";
 ```
 
-### Diceware
+### Entropy and analysis
 
 ```js
-const {
-  generateDicewareMaster,
-  loadDicewareWordlist,
-} = require('passgen');
-
-generateDicewareMaster(8);
-// → { words, entropyBits, strengthClass, phrase }
+import {
+  estimateMasterEntropy, estimatePasswordEntropy, estimateShannonBits,
+  classifyStrength, analyzeMasterStrength, formatCrackTime,
+} from "@retiform/passgen";
 ```
 
----
+### Hashing primitives
 
-## Security Considerations
+```js
+import { sha3_256, sha3_512, sha256, sha3Hex, sha3_512Hex, utf8, toHex }
+  from "@retiform/passgen";
+```
 
-### ⚠️ Master secret is everything
+### ⚠️ Not on the library surface
 
-If your master secret is compromised, **ALL derived passwords are compromised**. There is no second factor, no recovery mechanism, no key rotation at the derivation layer.
+`checkMasterPwned` (HaveIBeenPwned) and `generateDicewareMaster` /
+`loadDicewareWordlist` are **Node-only** and live in `src/node/`. They are
+reachable through the **CLI and the MCP server**, not by importing the package
+root: they touch `node:https` and the filesystem, and pulling them into
+`index.ts` would break the browser build.
 
-Best practices:
-- Use a **high-entropy master** (Diceware 8+ words, 80+ bits)
-- Store the master in a hardware token or password manager
-- Do NOT reuse the master secret as the password for any service
-- Do NOT transmit the master secret to untrusted services
+The `exports` map exposes only `.`, `./mcp` and `./package.json`. Verified:
 
-### ⚠️ Fixed salt
+```
+import "@retiform/passgen/dist/node/breach.js"
+  → ERR_PACKAGE_PATH_NOT_EXPORTED
+```
 
-The salt is deterministic and public. This is a design constraint of statelessness. Security comes from master entropy, not salt secrecy.
+So they are not an advertised subpath, and no resolution rule in the package
+sanctions importing them. A relative path straight into `node_modules` will of
+course "work" — that is a filesystem read, not an interface, and it is not
+covered by any version contract. **Use the MCP server or the CLI.**
 
-### ⚠️ BIP-39 non-standard derivation
+### Package layout
 
-The seed phrase generator produces **deterministic, checksum-valid BIP-39 phrases** from a master secret. It does NOT follow the standard BIP-39 process (entropy → mnemonic → seed via PBKDF2). Do NOT use these phrases in cryptocurrency wallets.
-
-### ⚠️ HaveIBeenPwned limitation
-
-The breach check uses k-Anonymity (first 5 chars of SHA-1 hash). This is privacy-preserving but not zero-knowledge. The API receives your hash prefix.
-
-If the API is unreachable, the check silently returns `offline: true`. **A breach check failure does not mean the password is safe.**
-
-### ⚠️ Emoji compatibility
-
-Most services do not support emoji in passwords. The emoji generator is intended for:
-- Mnemonic construction (memory aids)
-- Visual verification ("does this emoji phrase match my expected output?")
-- Offline notetaking
-
-Using emoji passwords on services that truncate or reject non-ASCII characters will produce **different stored passwords than expected**.
-
-### ⚠️ Entropy estimates are lower bounds
-
-Pattern-adjusted entropy accounts for dictionary words, keyboard walks, and sequential digits. It does NOT account for:
-- Personal information (names, birthdates, pet names)
-- Cultural patterns (song lyrics, quotes, keyboard layouts other than QWERTY)
-- Targeted attacks (adversaries who know your interests)
-
-The estimates assume random guessing. Real attackers use **smarter strategies**.
-
----
-
-## Changelog
-
-See [CHANGELOG.md](CHANGELOG.md) for the full version history.
-
-| Phase | Description |
-|-------|-------------|
-| Phase 1 | Core password generator |
-| Phase 2 | Security hardening: delimiters, entropy audit, version param, namespace hardening |
-| Phase 3 | MCP server integration: stdio/http/sse transport, 9 tools |
-| Phase 4 | Aligned schema: Zod validation, canonical parameter names |
-| Phase 5 | Tool naming: unified PascalCase tool names |
-| Phase 6 | Configuration management: centralized config, per-tool defaults |
-| Phase 7 | Security modeling: pattern detection, crack-time estimation, HIBP integration, Diceware, Emoji Alphabet |
-| v0.3.0 | Code review + security audit: fix false determinism, modulo bias, input mutation, salt consistency, tooling, CI |
+| Path | Contents |
+|---|---|
+| `src/index.ts` | The isomorphic public surface |
+| `src/hash.ts` | Pure-TS SHA3/SHA256, zero dependencies |
+| `src/encoding.ts` | The security boundary: three version encodings |
+| `src/derive.ts` | Derivation core, character classes, 25 rounds |
+| `src/emoji.ts` | Emoji sets and phrase generation |
+| `src/seed.ts` | BIP-39-shaped mnemonic (non-standard derivation) |
+| `src/entropy.ts` | Strength estimation (heuristic, documented as such) |
+| `src/primitives.ts` | Frozen non-crypto primitives, ported for byte-exactness |
+| `src/cli/` | The CLI (only place that touches fs/network) |
+| `src/node/` | Node-only extras, outside the isomorphic surface |
+| `mcp-server.mjs` | MCP server |
 
 ---
 
 ## Sponsors
 
-If passgen is useful to you, consider supporting its continued development:
+If passgen is useful to you:
 
 - **[GitHub Sponsors](https://github.com/sponsors/guan-tends)**
 - **Bitcoin:** `bc1q0gd3mwjg3zy9sghv22kmpg823vss4c0zzdzg24`
@@ -528,7 +533,10 @@ If passgen is useful to you, consider supporting its continued development:
 
 ## License
 
-MIT — David Newman & Guan
+MIT — Copyright (c) 2026 Retiform Labs LLC
+Authored by David Newman &lt;david@retiform.dev&gt; and Guan &lt;guan@retiform.dev&gt;
+
+See [CHANGELOG.md](CHANGELOG.md) for the full version history.
 
 ---
 

@@ -20,7 +20,8 @@
  * ⚠️ VERSION 3 IS THE DEFAULT IN 0.4.0. A call that omits `version` derives a
  * DIFFERENT password than the same call did under 0.3.x, which defaulted to
  * version 2. If you are upgrading and must keep your existing passwords, pass
- * `version: 2` explicitly. See MIGRATION.md.
+ * `version: 2` explicitly. The Migration section of README.md and CHANGELOG.md
+ * carries the same warning and the exact code to pin.
  *
  * WHY THIS MATTERS, precisely: v2 uses components verbatim, so a master secret
  * typed on a device that emits NFD (macOS, iOS) and one typed where NFC is

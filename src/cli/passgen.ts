@@ -22,6 +22,7 @@ import { pathToFileURL } from "node:url";
 import {
   BIP39_CONFIG,
   EMOJI_SETS,
+  EMOJI_SET_IDS,
   analyzeMasterStrength,
   buildAuditDigest,
   classifyStrength,
@@ -32,6 +33,7 @@ import {
   formatCrackTime,
   generateEmojiPhrase,
   generateSeedPhrase,
+  measureEmojiSet,
   validateMnemonic,
   DEFAULT_EMOJI_RATIO,
   DEFAULT_SYMBOL_RATIO,
@@ -113,9 +115,15 @@ Password Mode (default):
   --version <n>            Derivation version [1|2|3] (default: 3)
 
 Seed Phrase Mode:
-  --seed-phrase            Generate a BIP-39 compliant mnemonic
+  --seed-phrase            Generate a deterministic mnemonic
+
+                           NOT standard BIP-39. The words are a deterministic
+                           function of your master, not of random entropy, so
+                           the phrase will NOT restore the same wallet in
+                           MetaMask or a hardware device. Use it to back up a
+                           passgen master, not to hold funds.
   --word-count <n>         Word count [12|15|18|21|24] (default: 24)
-  --validate <phrase>      Validate a BIP-39 mnemonic phrase
+  --validate <phrase>      CI sum-check a phrase this tool generated
 
 Emoji Phrase Mode:
   --emoji-phrase           Generate an emoji mnemonic phrase
@@ -302,8 +310,31 @@ function parseArgs(argv: string[]): CliOptions {
 function showEmojiSet(): void {
   console.log("The Emoji Alphabet — Canonical Symbol Sets (DEME Draft 00)");
   console.log("");
-  for (const [setId, set] of Object.entries(EMOJI_SETS)) {
-    console.log(`  ${setId}: ${set.size} symbols (${set.labelBits} bits each)`);
+  /* Object.entries widens the key to string; the set ids are a closed union,
+   * so narrow explicitly rather than casting later at the call site. */
+  for (const setId of EMOJI_SET_IDS) {
+    const set = EMOJI_SETS[setId];
+    /* Print the MEASURED entropy, not the label.
+     *
+     * This used to print set.labelBits, which is wrong for the two largest
+     * sets: emoji-1024 and emoji-2048 each hold only 645 DISTINCT glyphs, so
+     * both deliver 9.2598 bits per symbol rather than the labelled 10 and 11.
+     * The label is a set-SIZE name (1024, 2048), not an entropy claim, and a
+     * user reading "11 bits each" would overestimate a phrase by 20.88 bits.
+     *
+     * measureEmojiSet exists for exactly this and was never wired in. */
+    const m = measureEmojiSet(setId, set.symbols);
+    const distinctNote =
+      m.distinct === m.size ? "" : ` — only ${m.distinct} DISTINCT, so `;
+    console.log(
+      m.distinct === m.size
+        ? `  ${setId}: ${m.size} slots, ${m.measuredBitsPerSymbol.toFixed(4)} bits each`
+        : `  ${setId}: ${m.size} slots${distinctNote}${m.measuredBitsPerSymbol.toFixed(4)} bits each`,
+    );
+    console.log(
+      `    label says ${set.labelBits} bits; measured is ${m.measuredBitsPerSymbol.toFixed(4)}` +
+        (m.distinct === m.size ? "" : ` (${(12 * m.measuredBitsPerSymbol).toFixed(2)} bits at 12 symbols)`),
+    );
     const sample = set.symbols.slice(0, 16).join(" ");
     const ellipsis = set.symbols.length > 16 ? " ..." : "";
     console.log(`    ${sample}${ellipsis}`);
@@ -357,7 +388,11 @@ export function main(argv: string[]): void {
 
     case "validate": {
       const isValid = validateMnemonic(cli.validatePhrase ?? "");
-      console.log(isValid ? "✅ Valid BIP-39 mnemonic" : "❌ Invalid BIP-39 mnemonic");
+      console.log(
+        isValid
+          ? "✅ Checksum valid (passgen mnemonic — NOT a standard wallet seed)"
+          : "❌ Checksum invalid",
+      );
       process.exit(isValid ? 0 : 1);
       break;
     }

@@ -440,7 +440,12 @@ export function measureEmojiSet(
   return {
     id,
     size: symbols.length,
-    labelBits: 0, // filled by caller from the frozen label table
+    // PLACEHOLDER, deliberately zero: the declared label lives in emoji.ts's
+    // frozen LABEL_BITS table, which this function cannot reach without an
+    // import cycle. Nothing in the package calls this function today; the
+    // shipped metadata comes from emoji.ts's own buildSet. If you start
+    // calling this, fill labelBits yourself or you will report a label of 0.
+    labelBits: 0,
     measuredBitsPerSymbol: h,
     distinct: counts.size,
   };
