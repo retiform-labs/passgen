@@ -29,6 +29,7 @@ import {
   generateEmojiPhrase,
   generatePassword,
   generateSeedPhrase,
+  lp,
   validateMnemonic,
   type DeriveOptions,
 } from "../src/index.ts";
@@ -111,70 +112,96 @@ test("adversarial: 10 KB uri and 10 KB secret do not throw, are deterministic", 
  * A quadratic encoder would land near 100. The ceiling below is 35 — loose
  * enough to survive a noisy runner, far too tight to admit O(n^2).
  */
-test("adversarial: encoder cost per byte is flat as input grows (linear, not quadratic)", () => {
+test("adversarial: lp() is linear — doubling the input roughly doubles its cost", () => {
   const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1]!;
 
-  const timeOf = (uriBytes: number): number => {
-    const opts: DeriveOptions = {
-      uri: "y".repeat(uriBytes),
-      user: "u",
-      secret: "s",
-      lengthOption: 32,
-      version: 3,
-    };
-    derivePassword(opts); // warm
+  // Time lp() DIRECTLY, not through derivePassword.
+  //
+  // ⚠️ Three instruments were tried and rejected before this one, and every
+  // rejection was found by running it rather than by reading it:
+  //
+  //   1. `ms < 1000` (absolute deadline on a full derivation). Measured the
+  //      shared CI runner, not the code — four consecutive red runs at
+  //      1128-1870 ms while passing on every dev box. Also silently stale: its
+  //      comment said "~6 ms", true before scrypt added a fixed ~115 ms.
+  //   2. Cost-per-byte on a full derivation, with a hardcoded fixed-cost
+  //      subtraction. Error in that constant is amplified by the ratio.
+  //   3. Cost-per-byte on a full derivation WITHOUT subtraction. On CI the fixed
+  //      KDF cost (~600 ms there) swamped the ~35 ms marginal encoder cost, so
+  //      512K measured FASTER than 256K and the ratio came out 552768x on
+  //      correct code. Noise above signal is not a weak test, it is a wrong one.
+  //
+  // Measuring lp() alone removes the KDF entirely, so the signal is the whole
+  // measurement. The input sizes are chosen large enough that lp() takes tens of
+  // milliseconds — below that, timer noise dominates and the ratio is garbage.
+  const N = 4 * 1024 * 1024;
+  const timeOf = (bytes: number): number => {
+    const s = "y".repeat(bytes);
+    lp(s); // warm
     const runs: number[] = [];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 7; i++) {
       const t = process.hrtime.bigint();
-      derivePassword(opts);
+      lp(s);
       runs.push(Number(process.hrtime.bigint() - t) / 1e6);
     }
     return median(runs);
   };
 
-  // ⚠️ The assertion is on COST PER BYTE, normalised by the actual increment.
+  // Three independent ratio estimates; take the MINIMUM.
   //
-  // Two instruments were tried and rejected first:
-  //   1. `ms < 1000` (absolute deadline). Measured the shared CI runner, not the
-  //      code — failed four consecutive runs at 1128-1870 ms while passing on
-  //      every dev box. Also silently stale: its comment said "~6 ms", true
-  //      before scrypt added a fixed ~115 ms to every derivation.
-  //   2. Differencing two intervals WITHOUT normalising by the byte increment.
-  //      Going 256K->512K->1M, the second step covers twice as many bytes, so a
-  //      linear encoder yields a ratio of 2.0, not 1.0. That instrument asserted
-  //      < 1.0-equivalent and went red on correct code at 2.59. My error, caught
-  //      by running it rather than by reading it.
+  // Minimum, not median, because the noise here is one-sided: cache misses and
+  // scheduler stalls only ever ADD time, and they add it unevenly to the two
+  // legs. Six trials on one box spread 2.220-2.632 and were visibly bimodal
+  // (a ~47 ms cluster and a ~58 ms cluster), which is a cache effect, not a
+  // complexity effect. The fastest run is the least-perturbed one, so its ratio
+  // is the closest estimate of the true cost relationship.
   //
-  // Cost per byte cancels both the fixed KDF cost and the increment size. A
-  // linear encoder holds flat; a quadratic one grows with input size.
-  const N = 256 * 1024;
-  const c1 = timeOf(N);
-  const c2 = timeOf(2 * N);
-  const c4 = timeOf(4 * N);
-
-  const perByteNear = (c2 - c1) / N; // ms per byte over 256K -> 512K
-  const perByteFar = (c4 - c2) / (2 * N); // ms per byte over 512K -> 1M
-  const ratio = perByteFar / Math.max(perByteNear, 1e-9);
+  // A false RED is the failure mode this whole rewrite exists to fix, so the
+  // estimator is chosen to be robust rather than tight.
+  const ratios: number[] = [];
+  const samples: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const smallMs = timeOf(N);
+    const largeMs = timeOf(2 * N);
+    ratios.push(largeMs / smallMs);
+    samples.push(`${smallMs.toFixed(0)}->${largeMs.toFixed(0)}ms=${(largeMs / smallMs).toFixed(2)}`);
+  }
+  const ratio = Math.min(...ratios);
 
   console.log(
-    `cost per byte (256K ${c1.toFixed(0)} -> 512K ${c2.toFixed(0)} -> 1M ${c4.toFixed(0)} ms): ` +
-      `${(perByteNear * 1024).toFixed(3)} vs ${(perByteFar * 1024).toFixed(3)} ms/KB; ` +
-      `ratio ${ratio.toFixed(3)} (linear 1.0, quadratic 3.0)`,
+    `lp() ${(N / 1048576).toFixed(0)}M -> ${(2 * N / 1048576).toFixed(0)}M, ` +
+      `3 ratios [${samples.join(", ")}]; min ${ratio.toFixed(3)} (linear 2.0, quadratic 4.0)`,
   );
 
-  // Measured on real code, one box, four trials: 1.075, 1.094, 1.074, 0.993.
+  // A doubling costs ~2x if linear, ~4x if quadratic.
   //
-  // ⚠️ SENSITIVITY, measured by falsifier and stated because an undocumented
-  // sensitivity limit IS the "test that cannot fail" defect wearing a pass:
-  //   - an O(n^2/32768) mutation landed at 1.482 — this test does NOT catch it.
-  //   - a true O(n^2) signature is ~3.0 and IS caught.
-  // The ceiling of 1.8 therefore detects quadratic-or-worse growth, not mild
-  // superlinear drift. That is the class this test names, and the boundary is
-  // written here so the next reader does not assume more than it delivers.
+  // Calibrated by measuring BOTH cases with this exact ratio instrument:
+  //   linear (a single pass over n bytes) .......... 1.984
+  //   pure quadratic (O(n^2/1048576)) .............. 3.995
+  //   real lp(), six trials on one box ............. 2.220 - 2.632
+  // A ceiling of 3.2 clears the worst observed linear ratio by 22% and still
+  // sits well below the quadratic signature of 3.995.
+  //
+  // ⚠️ SENSITIVITY, measured by falsifier rather than assumed, and stated
+  // because an undocumented limit is the "test that cannot fail" defect wearing
+  // a pass. What this test actually catches:
+  //   - lp() becoming quadratic outright ....... caught (instrument reads 3.995)
+  //   - a quadratic term with a SMALL coefficient riding on the O(n) encode
+  //     work ...................................... NOT caught. Measured 2.253
+  //     against the 3.2 ceiling, i.e. green on a real superlinear regression.
+  // Back-solving that case, the quadratic term was ~14% of the linear cost at
+  // 4M. Every lp() regression still runs the linear utf8+nfc first, so the two
+  // costs are always blended, and the blended ratio only approaches 4 at sizes
+  // far above what a unit test can afford.
+  // ⇒ THIS TEST DOES NOT PROVE lp() IS LINEAR. It proves lp() has not become
+  // quadratically DOMINANT, which is the shape of the realistic regression here
+  // (a string-concatenating rewrite, where the quadratic term swamps everything
+  // else). Do not cite it as a linearity proof.
   assert.ok(
-    ratio < 1.8,
-    `cost per byte grew ${ratio.toFixed(2)}x between the 256K-512K and 512K-1M ranges — ` +
-      `linear is ~1.0, quadratic is ~3.0. This is a complexity regression, not a slow machine.`,
+    ratio < 3.2,
+    `doubling the input cost ${ratio.toFixed(2)}x — linear is ~2.0, quadratic is ~4.0. ` +
+      `This is a complexity regression in lp(), not a slow machine. ` +
+      `Samples: [${samples.join(", ")}].`,
   );
 });
 
