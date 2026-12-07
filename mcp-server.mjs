@@ -282,7 +282,25 @@ const tools = [
         ]
         if (result.warnings.length) {
           lines.push('', 'Warnings:')
-          result.warnings.forEach(w => lines.push(`  • ${w}`))
+          /* ⚠️ REDACTED AT THE MCP BOUNDARY — not in the analyzer.
+           *
+           * The analyzer's warnings quote the offending substring so a human at a
+           * terminal can see WHAT tripped the check ("Contains common password:
+           * \"letmein\""). That is genuinely useful there and genuinely harmful
+           * here: an MCP response is persisted into the conversation transcript,
+           * which is a less-protected surface than the derivation itself. The
+           * secret never reached a hash this way, but it reached a log.
+           *
+           * The pattern TYPE and SEVERITY already carry every actionable part of
+           * the finding — "a dictionary word was detected" is what the caller must
+           * act on, and which word it was is the thing they already typed. So the
+           * quotes are stripped here rather than in the analyzer, because the
+           * analyzer is also the library API and a CLI caller reads its own
+           * terminal. Same rule as the normalization fix: the policy lives at the
+           * boundary that leaks, not in the engine both surfaces share.
+           */
+          const redact = (w) => w.replace(/"[^"]*"/g, '"<redacted>"')
+          result.warnings.forEach(w => lines.push(`  • ${redact(w)}`))
         }
         if (result.patternsDetected.length) {
           lines.push('', 'Patterns detected:')

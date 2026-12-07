@@ -743,3 +743,53 @@ test("mcp: a browser-originated POST is refused and the refusal carries no CORS 
     child.kill("SIGKILL");
   }
 });
+
+test("mcp: analyze_master_strength never echoes the secret over the wire", async () => {
+  /* THE DEFECT: the analyzer's warnings quote the offending substring so a human
+   * at a terminal can see what tripped the check ("Contains common password:
+   * \"letmein\""). Over MCP that response is persisted into a conversation
+   * transcript, so a secret the user typed reached a log — measured, "letmein"
+   * appeared verbatim in the tool result.
+   *
+   * The fix is at the MCP boundary, not in the analyzer: the analyzer is also the
+   * library API, and a CLI caller reads their own terminal where the quote is the
+   * useful part. This test therefore drives the SERVER, which is the surface that
+   * must not leak.
+   *
+   * Asserted: the secret substring does not appear, AND the actionable part of
+   * each warning survives — a redaction that erased the finding would be a worse
+   * bug than the leak. */
+  const { child, port } = startServer({ PASSGEN_MCP_HOST: "127.0.0.1", PASSGEN_MCP_TOKEN: "" });
+  try {
+    assert.ok(await waitForPort(child, port), "server must come up");
+
+    const base = `http://127.0.0.1:${port}/`;
+    const init = await fetch(base, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: ACCEPT },
+      body: JSON.stringify(INIT),
+    });
+    const sessionId = init.headers.get("mcp-session-id");
+    assert.ok(sessionId, "server must issue a session id");
+
+    const SECRET = "letmein12345";
+    const res = await fetch(base, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: ACCEPT, "mcp-session-id": sessionId },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "analyze_master_strength", arguments: { secret: SECRET } },
+      }),
+    });
+    const body = await res.text();
+
+    assert.doesNotMatch(body, /letmein/i, "the secret must not appear in the MCP response");
+    assert.match(body, /redacted/, "the redaction must be visible, not silent");
+    assert.match(body, /dictionary-word/, "the finding itself must survive the redaction");
+    assert.match(body, /very-weak/, "the verdict must survive the redaction");
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
