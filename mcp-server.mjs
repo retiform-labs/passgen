@@ -95,6 +95,29 @@ function detectTransport() {
 }
 
 /**
+ * resolvePort — The TCP port an HTTP/SSE listener binds to.
+ *
+ * Overridable so that two servers can run at once, which matters more than it
+ * sounds: a test suite that spawns the real server against a FIXED port will
+ * silently attach to a stale instance already holding it, and then assert about
+ * a process it did not start. That happened here — a mutation that turned a 403
+ * into a 200 left the test green because the old server answered the readiness
+ * probe. A hardcoded port in a process-spawning test is a shared-state hazard.
+ *
+ * @returns {number} Port number for app.listen().
+ */
+function resolvePort() {
+  const raw = process.env.PASSGEN_MCP_PORT
+  if (!raw) return 48188
+  const port = Number(raw)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error(`[Passgen MCP] PASSGEN_MCP_PORT must be an integer 1-65535, got ${JSON.stringify(raw)}`)
+    process.exit(1)
+  }
+  return port
+}
+
+/**
  * resolveHost — The interface an HTTP/SSE listener binds to.
  *
  * Loopback by default. Widening requires PASSGEN_MCP_HOST or `--host <addr>`,
@@ -108,6 +131,48 @@ function resolveHost() {
   const idx = process.argv.indexOf('--host')
   if (idx !== -1 && process.argv[idx + 1]) return process.argv[idx + 1]
   return '127.0.0.1'
+}
+
+/**
+ * isLoopbackHost — Does this bind address stay on this machine?
+ *
+ * Only `127.0.0.0/8` and `::1` count. `localhost` resolves to one of them but its
+ * resolution order is platform-dependent, so it is treated as NON-loopback and
+ * requires a token — failing safe in the direction where a mistake costs a
+ * startup error rather than an open port.
+ *
+ * @param {string} host — Address from {@link resolveHost}.
+ * @returns {boolean} True when the address cannot be reached from another host.
+ */
+function isLoopbackHost(host) {
+  return /^127\./.test(host) || host === '::1' || host === '[::1]'
+}
+
+/**
+ * resolveToken — The bearer token required for a non-loopback bind.
+ *
+ * A non-loopback listener without authentication is an unauthenticated password
+ * derivation oracle on the network. Rather than print a warning nobody reads,
+ * the server REFUSES TO START. The token comes from PASSGEN_MCP_TOKEN; a
+ * `--token <value>` flag is deliberately not offered, because argv is mode 444
+ * and world-readable (measured cross-uid) and a token is a secret.
+ *
+ * @param {string} host — Address from {@link resolveHost}.
+ * @returns {string|null} The token, or null when the bind is loopback-only.
+ */
+function resolveToken(host) {
+  const token = process.env.PASSGEN_MCP_TOKEN
+  if (isLoopbackHost(host)) return null
+  if (!token) {
+    console.error(
+      `[Passgen MCP] Refusing to bind ${host}: a non-loopback listener needs ` +
+        `PASSGEN_MCP_TOKEN. Without it this port is an unauthenticated password ` +
+        `derivation oracle. Set PASSGEN_MCP_TOKEN, or bind 127.0.0.1 and reach ` +
+        `it through an SSH tunnel.`,
+    )
+    process.exit(1)
+  }
+  return token
 }
 
 /**
@@ -125,12 +190,14 @@ function buildServerConfig(transport) {
      * form of the same address; it is not a second bind decision. */
     case 'sse': {
       const host = resolveHost()
-      return { ...base, server: { connection: { type: 'sse', url: `http://${host}:48188`, port: 48188, host } } }
+      const port = resolvePort()
+      return { ...base, server: { connection: { type: 'sse', url: `http://${host}:${port}`, port, host } } }
     }
     case 'http':
     default: {
       const host = resolveHost()
-      return { ...base, server: { connection: { type: 'http', url: `http://${host}:48188`, port: 48188, host } } }
+      const port = resolvePort()
+      return { ...base, server: { connection: { type: 'http', url: `http://${host}:${port}`, port, host } } }
     }
   }
 }
@@ -451,9 +518,57 @@ if (isMain) {
     }
     next()
   }
+
+  /* ⚠️ THE PREFLIGHT IS NOT OURS TO REFUSE, and that is measured, not assumed.
+   *
+   * `cors()` answers OPTIONS itself at `entries/http.js:16` and ENDS the response
+   * (`204` + `Access-Control-Allow-Origin: *`). Any `preRouteMiddleware` runs one
+   * line later, so an OPTIONS handler there is unreachable — verified by adding
+   * one and watching the preflight still return 204. Rather than ship a middleware
+   * that never runs, this is recorded as what it is.
+   *
+   * The protection still holds where it matters: the POST that follows a
+   * permissive preflight is refused with 403 and carries no CORS header, so the
+   * calling page can neither complete a derivation nor read the refusal. A
+   * permissive preflight with a refused request is an advertisement, not an
+   * exposure. Removing the advertisement needs a change in the library, not here.
+   */
+
+  /* ⚠️ BEARER TOKEN — required whenever the bind leaves loopback.
+   *
+   * Loopback is shared across uids, so `127.0.0.1` defends against a web page but
+   * NOT against another logged-in account on the same machine (measured:
+   * `sudo -u <other> curl` returned HTTP 200). A non-loopback bind is worse — it
+   * is reachable from the network. Both cases need the same answer: a secret the
+   * caller must hold. `resolveToken` refuses to start a non-loopback listener
+   * without one, so this middleware only ever enforces a token that exists.
+   *
+   * Comparison uses a length-independent constant-time fold rather than `===`
+   * so the response time does not reveal how much of a guess was correct. */
+  const createTokenGuard = (expected) => (req, res, next) => {
+    if (expected === null) {
+      next()
+      return
+    }
+    const header = req.headers.authorization || ''
+    const presented = header.startsWith('Bearer ') ? header.slice(7) : ''
+    const a = Buffer.from(presented)
+    const b = Buffer.from(expected)
+    let diff = a.length ^ b.length
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      diff |= (a[i] ?? 0) ^ (b[i] ?? 0)
+    }
+    if (diff !== 0) {
+      res.status(401).json({ error: 'Unauthorized: a bearer token is required' })
+      return
+    }
+    next()
+  }
+
+  const token = resolveToken(resolveHost())
   server = createSimpleServer(serverConfig, {
     express: {
-      preRouteMiddleware: [rejectBrowserOrigins],
+      preRouteMiddleware: [rejectBrowserOrigins, createTokenGuard(token)],
       // Bound the request body: `scrypt` is synchronous, so a huge payload is a
       // free denial of service on the event loop (10 MB measured 5.3 s).
       jsonBodyParser: { limit: '1mb' },

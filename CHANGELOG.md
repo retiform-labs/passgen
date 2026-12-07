@@ -119,13 +119,23 @@ The same applies to the CLI: pass `--version 2`. And to the MCP server: pass
   user could reach it (`sudo -u <other> curl` returned HTTP 200) and
   `Access-Control-Allow-Origin: *` meant any web page the operator visited could
   drive a password-derivation oracle on the loopback port. It was not reachable
-  off-box (no firewall rule), but the local and browser surfaces were open. The
-  default transport is now `stdio`, a listening socket requires an explicit
-  `--http` or `--sse`, the bind is `127.0.0.1` unless `--host` or
-  `PASSGEN_MCP_HOST` widens it deliberately, and browser-originated requests
-  (anything carrying `Origin`) are refused outright. The request body is capped
-  at 1 MiB, because `scrypt` is synchronous and a large payload is a free
-  denial of service on the event loop (10 MB measured 5.3 s).
+  off-box (no firewall rule). The default transport is now `stdio`, a listening
+  socket requires an explicit `--http` or `--sse`, the bind is `127.0.0.1` unless
+  `--host` or `PASSGEN_MCP_HOST` widens it deliberately, browser-originated
+  requests (anything carrying `Origin`) are refused with 403 measured against a
+  live server, and any non-loopback bind refuses to start without a bearer token.
+  The request body is capped at 1 MiB, because `scrypt` is synchronous and a
+  large payload is a free denial of service on the event loop (10 MB measured
+  5.3 s; a 2 MB body now returns 413 with no path or stack in the response).
+  **Measured limits of that fix, stated because a security entry that overstates
+  its coverage is worse than no entry:** a *different local user* still reaches
+  the port — `sudo -u <other> curl` returned HTTP 200 — because loopback is shared
+  across uids, so this defends against a web page, not against a logged-in
+  account on the same machine. Closing that needs a bearer token, which is why
+  one is now mandatory off-loopback. And `Access-Control-Allow-Origin: *` is
+  still emitted on the preflight because `cors()` runs before any middleware a
+  consumer can supply; the POST that follows is refused, so the header
+  advertises a door the handler does not open.
 - **Express no longer serves stack traces.** `NODE_ENV` was unset, so the error
   handler rendered absolute install paths and the dependency layout to an
   unauthenticated caller on a 413 or a malformed JSON body. It is now set to

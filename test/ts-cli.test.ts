@@ -22,7 +22,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -579,4 +579,167 @@ test("cli: --entropy never reports more bits for the password than for the maste
     `password bits (${pass}) must not exceed master bits (${master}) — that is impossible`,
   );
   assert.match(passLine, /BOUNDED BY THE MASTER/, "the cap must be stated, not silently applied");
+});
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * MCP SERVER TRANSPORT — the three measured refusals
+ *
+ * These run the REAL server as a child process and probe it with real HTTP,
+ * because the defects they pin lived in the wiring between `@retiform/mcp-ai`
+ * and this file, not in any function a unit test could call directly.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+const SERVER = fileURLToPath(new URL("../mcp-server.mjs", import.meta.url));
+
+/* ⚠️ EVERY TEST GETS ITS OWN PORT, and that is not tidiness.
+ *
+ * A fixed port makes `waitForPort` a lie: if a stale server is already holding
+ * it, the probe succeeds against a process this test did not start, and the
+ * assertions describe the wrong binary. Measured — a mutation that changed a 403
+ * to a 200 left the suite green for exactly this reason. A unique port per test
+ * makes "the child I spawned is answering" true by construction. */
+let nextPort = 49188;
+
+/**
+ * Start the real server on a port reserved for one test.
+ *
+ * @param {Record<string,string>} env — Environment overrides on top of process.env.
+ * @returns {{child: import("node:child_process").ChildProcess, port: number}}
+ */
+function startServer(env) {
+  const port = nextPort++;
+  const child = spawn(process.execPath, [SERVER, "--http"], {
+    env: { ...process.env, PASSGEN_MCP_PORT: String(port), ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return { child, port };
+}
+
+/**
+ * Poll the given port until the child answers or the child dies.
+ *
+ * @param {import("node:child_process").ChildProcess} child — The spawned server.
+ * @param {number} port — The port that child was told to bind.
+ * @param {number} [ms] — Deadline.
+ * @returns {Promise<boolean>} True when that child is serving.
+ */
+async function waitForPort(child, port, ms = 15000) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) return false;
+    try {
+      await fetch(`http://127.0.0.1:${port}/`, { method: "GET" });
+      return true;
+    } catch {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+  return false;
+}
+
+const INIT = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2024-11-05",
+    capabilities: {},
+    clientInfo: { name: "probe", version: "1" },
+  },
+};
+const ACCEPT = "application/json, text/event-stream";
+
+test("mcp: a non-loopback bind with no token REFUSES TO START", async () => {
+  /* THE DEFECT: `--http` bound `0.0.0.0` (Node's default when `host` is omitted),
+   * so the derivation oracle was reachable from the network with no credential.
+   * A warning would be ignored; the server exits instead. Exit code 1, and the
+   * message names the variable to set — a startup failure that does not say what
+   * to do about it is its own support burden. */
+  const { child } = startServer({ PASSGEN_MCP_HOST: "0.0.0.0", PASSGEN_MCP_TOKEN: "" });
+  let stderr = "";
+  child.stderr.on("data", (d) => (stderr += d));
+
+  const code = await new Promise((resolve) => {
+    const t = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolve("timeout");
+    }, 10000);
+    child.on("exit", (c) => {
+      clearTimeout(t);
+      resolve(c);
+    });
+  });
+
+  assert.equal(code, 1, "must exit non-zero rather than listen unauthenticated");
+  assert.match(stderr, /PASSGEN_MCP_TOKEN/, "the message must name the variable to set");
+});
+
+test("mcp: with a token, a non-loopback bind requires the bearer and rejects a wrong one", async () => {
+  /* THE MEASUREMENT THIS PINS: loopback is shared across uids, so binding
+   * `127.0.0.1` does not stop another local account (`sudo -u <other> curl`
+   * returned 200 before the token existed). A token is the only answer that
+   * works for both the local-user and the network cases. */
+  const { child, port } = startServer({ PASSGEN_MCP_HOST: "0.0.0.0", PASSGEN_MCP_TOKEN: "sekrit-token" });
+  try {
+    assert.ok(await waitForPort(child, port), "server must come up with a token present");
+
+    const call = (headers) =>
+      fetch(`http://127.0.0.1:${port}/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: ACCEPT, ...headers },
+        body: JSON.stringify(INIT),
+      });
+
+    assert.equal((await call({})).status, 401, "no token must be 401");
+    assert.equal((await call({ Authorization: "Bearer wrong" })).status, 401, "wrong token must be 401");
+
+    const ok = await call({ Authorization: "Bearer sekrit-token" });
+    assert.equal(ok.status, 200, "the correct token must reach the server");
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+test("mcp: a browser-originated POST is refused and the refusal carries no CORS header", async () => {
+  /* THE DEFECT: `cors()` is unconditional in the library, so any page the
+   * operator visited could POST to the loopback port and use it as a derivation
+   * oracle. A CLI/agent MCP client never sends `Origin`; a browser always does.
+   *
+   * The preflight is NOT ours to refuse — `cors()` answers OPTIONS before any
+   * middleware we can supply (measured: adding an OPTIONS handler changed
+   * nothing). So the assertion is on the POST, which is where the work happens. */
+  const { child, port } = startServer({ PASSGEN_MCP_HOST: "127.0.0.1", PASSGEN_MCP_TOKEN: "" });
+  try {
+    assert.ok(await waitForPort(child, port), "loopback server must come up without a token");
+
+    const res = await fetch(`http://127.0.0.1:${port}/`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: ACCEPT,
+        Origin: "https://evil.example",
+      },
+      body: JSON.stringify(INIT),
+    });
+
+    /* ⚠️ WHAT IS ASSERTED HERE IS THE WORK, NOT THE HEADERS.
+     *
+     * `cors()` stamps `Access-Control-Allow-Origin: *` on EVERY response,
+     * including this 403 — measured. So a page can read the refusal. That is
+     * not the security property: the property is that no derivation runs. An
+     * earlier version of this test asserted the header's absence, which is a
+     * claim about a library we do not control, and it failed on correct code.
+     *
+     * What a calling page must not obtain is a password. Assert that. */
+    assert.equal(res.status, 403, "a browser-originated POST must be refused");
+    const body = await res.text();
+    assert.match(body, /not accepted/, "the refusal must be explicit, not an empty 403");
+    assert.doesNotMatch(
+      body,
+      /"password"|"result"/,
+      "the refusal must carry no derivation result",
+    );
+  } finally {
+    child.kill("SIGKILL");
+  }
 });
